@@ -1,0 +1,11 @@
+{
+  "id": "multi_fault",
+  "label": "Multi-Fault",
+  "description": "Multiple abnormal streams are correlated in one session.",
+  "faults": [
+    {"label": "battery_depletion", "signal": "battery_percentage", "type": "ramp", "start_s": 10, "end_s": 100, "to": 18},
+    {"label": "comms_degradation", "signal": "signal_strength", "type": "ramp", "start_s": 20, "end_s": 90, "to": 22},
+    {"label": "motor_bearing_wear", "signal": "vibration", "type": "ramp", "start_s": 25, "end_s": 100, "to": 0.7},
+    {"label": "gps_degradation", "signal": "gps_fix", "type": "set", "start_s": 60, "value": false}
+  ]
+}

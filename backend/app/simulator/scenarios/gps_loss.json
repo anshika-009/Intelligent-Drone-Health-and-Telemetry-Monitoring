@@ -1,0 +1,9 @@
+{
+  "id": "gps_loss",
+  "label": "GPS Loss",
+  "description": "GPS becomes unavailable mid-flight.",
+  "faults": [
+    {"label": "gps_degradation", "signal": "gps_satellites", "type": "ramp", "start_s": 20, "end_s": 40, "to": 3},
+    {"label": "gps_degradation", "signal": "gps_fix", "type": "set", "start_s": 40, "value": false}
+  ]
+}

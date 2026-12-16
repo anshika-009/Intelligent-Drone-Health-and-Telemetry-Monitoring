@@ -98,6 +98,9 @@ from app.database.session import (
     reset_drone_home,
     list_flights,
     get_flight,
+    list_maintenance,
+    create_maintenance,
+    update_maintenance,
 )
 
 
@@ -121,6 +124,18 @@ from app.services.telemetry.pipeline_bridge import (
 from app.schemas.telemetry import (
     ScenarioRequest,
 )
+from app.schemas.maintenance import (
+    MaintenanceCreate,
+    MaintenanceUpdate,
+)
+
+# Scenario simulator + vibration estimation
+
+from app.services.telemetry.scenario_source import (
+    ScenarioSource,
+    load_scenarios,
+)
+from app.services.health.vibration import VibrationEstimator
 
 
 # Application
@@ -148,7 +163,8 @@ latest_telemetry_state: dict = {}
 
 latest_health_analysis: dict = {}
 
-maintenance: list[dict] = []
+# Fills in `vibration` from raw IMU axes when the source did not supply it.
+_vibration_estimator = VibrationEstimator()
 
 # Which flight (DB row id) is currently open for each signed-in user.
 active_flights: dict[str, int] = {}
@@ -280,6 +296,14 @@ def _initialize_db_with_retry(attempts: int = 10, delay: float = 2.0) -> None:
             time.sleep(delay)
 
 
+def _adapt_state(state: dict) -> dict:
+    """The scenario simulator already emits the backend format; the MAVLink
+    pipeline needs its adapter."""
+    if isinstance(pipeline_runner, ScenarioSource) or adapt_to_backend is None:
+        return dict(state)
+    return adapt_to_backend(state)
+
+
 # Telemetry polling loop
 
 async def telemetry_polling_loop():
@@ -406,11 +430,23 @@ async def telemetry_polling_loop():
                         state = pipeline_runner.get_state()
 
                         # Convert canonical state to backend format.
-                        telemetry = adapt_to_backend(state)
+                        telemetry = _adapt_state(state)
+
+                        # Safety net: if the source supplied no vibration
+                        # value, derive a windowed one from the IMU axes.
+                        if telemetry.get("vibration") is None:
+                            telemetry["vibration"] = _vibration_estimator.update(
+                                telemetry.get("ax"),
+                                telemetry.get("ay"),
+                                telemetry.get("az"),
+                            )
 
                         # Run your health intelligence.
                         health = analyze_health(
                             telemetry
+                        )
+                        health["scenario"] = getattr(
+                            pipeline_runner, "scenario", None
                         )
 
                         # Add derived health score.
@@ -499,52 +535,60 @@ def startup() -> None:
     # is in memory), so close them.
     close_open_flights()
 
-    if not PIPELINE_AVAILABLE:
+    # TELEMETRY_SOURCE: auto (default) | mavlink | scenario
+    #   auto     -> MAVLink pipeline if telemetry_pipeline/ exists,
+    #               otherwise the scenario simulator
+    #   mavlink  -> same, but warns loudly when the pipeline is missing
+    #   scenario -> always the scenario simulator
+    source_mode = os.environ.get("TELEMETRY_SOURCE", "auto").lower()
+    use_mavlink = source_mode in ("auto", "mavlink") and PIPELINE_AVAILABLE
+
+    if source_mode == "mavlink" and not PIPELINE_AVAILABLE:
         print(
-            "Telemetry pipeline is unavailable.",
+            "[startup] TELEMETRY_SOURCE=mavlink but telemetry_pipeline/ is "
+            "missing - using the scenario simulator instead.",
             flush=True,
         )
-        return
-    
-    connection_string = os.environ.get(
-        "MAVLINK_URL",
-        "udp:127.0.0.1:14550",
-    )
-    _connection_string = connection_string
 
-    print(
-        f"Telemetry pipeline configured for: {connection_string} "
-        f"(will connect once the dashboard opens with telemetry running)",
-        flush=True,
-    )
-    try:
-        # Create exactly ONE pipeline runner. IMPORTANT: do NOT call
-        # .start() here. Constructing PipelineRunner/MAVLinkSource does
-        # not open any socket by itself (.connect() is what does that),
-        # so this is safe to do unconditionally at boot. The actual
-        # MAVLink connection is opened later, on demand, by
-        # _activate_pipeline() - i.e. the first time a user's dashboard
-        # starts a flight (dashboard open + telemetry set to running).
-        pipeline_runner = PipelineRunner(
-            connection_string=connection_string
+    if use_mavlink:
+        connection_string = os.environ.get(
+            "MAVLINK_URL",
+            "udp:127.0.0.1:14550",
         )
-
-        # Give the bridge the SAME runner (not yet connected).
-        set_pipeline_runner(
-            pipeline_runner
-        )
-
-        # Start background telemetry processing. It stays idle
-        # (see _pipeline_should_run) until a dashboard activates it.
-        asyncio.create_task(
-            telemetry_polling_loop()
-        )
-    except Exception as error:
+        _connection_string = connection_string
         print(
-            f"[startup] MAVLink pipeline unavailable, falling back to simulator: {error}",
+            f"Telemetry pipeline configured for: {connection_string} "
+            f"(will connect once the dashboard opens with telemetry running)",
             flush=True,
         )
-        pipeline_runner = None
+        try:
+            # Exactly ONE runner. Do NOT call .start() here: the polling
+            # loop connects it on demand when a dashboard starts a flight.
+            pipeline_runner = PipelineRunner(connection_string=connection_string)
+        except Exception as error:
+            print(
+                f"[startup] MAVLink pipeline unavailable, falling back to "
+                f"simulator: {error}",
+                flush=True,
+            )
+            pipeline_runner = None
+
+    if pipeline_runner is None:
+        pipeline_runner = ScenarioSource(
+            scenario=os.environ.get("SIM_SCENARIO", "normal")
+        )
+        print(
+            "Telemetry source: SCENARIO SIMULATOR (not real hardware).",
+            flush=True,
+        )
+
+    # Give the bridge the SAME runner (not yet connected).
+    set_pipeline_runner(pipeline_runner)
+
+    # Background processing; idle until a dashboard activates it.
+    asyncio.create_task(telemetry_polling_loop())
+
+
 # Healthcheck
 
 @app.get("/api/healthcheck")
@@ -562,7 +606,7 @@ def healthcheck():
 # Drones
 
 @app.get("/api/drones")
-def drones():
+def drones(user_id: str = Depends(get_current_user)):
     telemetry = latest_telemetry_state
 
     return [
@@ -589,7 +633,7 @@ def drones():
 # Latest telemetry
 
 @app.get("/api/telemetry/latest")
-def latest():
+def latest(user_id: str = Depends(get_current_user)):
 
     if not latest_telemetry_state:
 
@@ -604,7 +648,7 @@ def latest():
 # Pipeline telemetry
 
 @app.get("/api/telemetry/pipeline/latest")
-def pipeline_latest():
+def pipeline_latest(user_id: str = Depends(get_current_user)):
 
     if not latest_telemetry_state:
 
@@ -619,7 +663,7 @@ def pipeline_latest():
 # Health
 
 @app.get("/api/health")
-def health():
+def health(user_id: str = Depends(get_current_user)):
 
     if not latest_telemetry_state:
 
@@ -634,7 +678,7 @@ def health():
 # Alerts
 
 @app.get("/api/alerts")
-def alerts():
+def alerts(user_id: str = Depends(get_current_user)):
 
     if not latest_telemetry_state:
 
@@ -662,7 +706,7 @@ def alerts():
 # Alert acknowledgement
 
 @app.post("/api/alerts/{alert_id}/acknowledge")
-def acknowledge(alert_id: str):
+def acknowledge(alert_id: str, user_id: str = Depends(get_current_user)):
 
     return {
         "id": alert_id,
@@ -670,28 +714,46 @@ def acknowledge(alert_id: str):
     }
 
 
-# Scenario endpoint
+# Scenario endpoints
+
+@app.get("/api/telemetry/scenarios")
+def list_scenarios(user_id: str = Depends(get_current_user)):
+    applies = isinstance(pipeline_runner, ScenarioSource)
+    return [
+        {
+            "id": item["id"],
+            "label": item["label"],
+            "description": item["description"],
+            "applies": applies,
+        }
+        for item in load_scenarios().values()
+    ]
+
 
 @app.post("/api/telemetry/scenario")
-def set_scenario(request: ScenarioRequest):
+def set_scenario(
+    request: ScenarioRequest,
+    user_id: str = Depends(get_current_user),
+):
+    if isinstance(pipeline_runner, ScenarioSource):
+        try:
+            pipeline_runner.set_scenario(request.scenario)
+        except KeyError:
+            raise HTTPException(404, f"Unknown scenario '{request.scenario}'.")
+        _vibration_estimator.reset()
+        return {
+            "scenario": request.scenario,
+            "status": "applied",
+            "message": "Scenario restarted from t=0.",
+        }
 
-    # IMPORTANT:
-    #
-    # The real telemetry source is now MAVLink/SITL.
-    #
-    # Scenario injection should be implemented as a separate
-    # fault-injection layer rather than changing the MAVLink
-    # receiver.
-    #
-    # For now we acknowledge the requested scenario so the
-    # frontend remains compatible.
-
+    # Real MAVLink/SITL input: faults come from the vehicle, not from us.
     return {
         "scenario": request.scenario,
-        "status": "accepted",
+        "status": "ignored",
         "message": (
-            "Scenario selection is ready for the "
-            "fault-injection layer."
+            "Telemetry comes from MAVLink; inject faults in ArduPilot SITL "
+            "(SIM_* parameters) instead."
         ),
     }
 
@@ -851,11 +913,11 @@ def flight_start(force_new: bool = False, user_id: str = Depends(get_current_use
             # flight row (with no home yet) is always created; its home
             # will be recorded fresh from the next real GPS fix, i.e.
             # wherever the aircraft currently is.
-            flight_id = start_flight(user_id, drone_id='DRONE-01', scenario='live_mavlink')
+            flight_id = start_flight(user_id, drone_id='DRONE-01', scenario=getattr(pipeline_runner, 'scenario', None) or 'live_mavlink')
             resumed = False
         else:
             flight_id, resumed = resume_or_start_flight(
-                user_id, drone_id='DRONE-01', scenario='live_mavlink'
+                user_id, drone_id='DRONE-01', scenario=getattr(pipeline_runner, 'scenario', None) or 'live_mavlink'
             )
         active_flights[user_id] = flight_id
         if was_idle:
@@ -916,29 +978,29 @@ def flight(flight_id: int, user_id: str = Depends(get_current_user)):
     return match
 
 @app.get('/api/maintenance')
-def list_maintenance():
-    return maintenance
+def list_maintenance_endpoint(user_id: str = Depends(get_current_user)):
+    return list_maintenance(user_id)
 
-@app.post('/api/maintenance')
-def create_maintenance(payload: dict):
-    item = {
-        'id': f"MNT-{len(maintenance) + 1:03d}",
-        'created_at': datetime.now(timezone.utc).isoformat(),
-        **payload,
-    }
-    maintenance.append(item)
-    return item
+@app.post('/api/maintenance', status_code=201)
+def create_maintenance_endpoint(
+    payload: MaintenanceCreate,
+    user_id: str = Depends(get_current_user),
+):
+    return create_maintenance(user_id, payload.model_dump())
 
 @app.patch('/api/maintenance/{item_id}')
-def update_maintenance(item_id: str, payload: dict):
-    for item in maintenance:
-        if item['id'] == item_id:
-            item.update(payload)
-            return item
-    raise HTTPException(404, 'Maintenance record not found.')
+def update_maintenance_endpoint(
+    item_id: str,
+    payload: MaintenanceUpdate,
+    user_id: str = Depends(get_current_user),
+):
+    item = update_maintenance(user_id, item_id, payload.model_dump(exclude_none=True))
+    if item is None:
+        raise HTTPException(404, 'Maintenance record not found.')
+    return item
 
 @app.get('/api/reports')
-def reports():
+def reports(user_id: str = Depends(get_current_user)):
     return [
         {
             'id': 'RPT-FLIGHT-01',
@@ -955,28 +1017,29 @@ def reports():
     ]
 
 @app.get('/api/connections')
-def connections():
-    pipeline_connected = (
-        pipeline_runner is not None
-        and pipeline_runner.is_active
-    )
+def connections(user_id: str = Depends(get_current_user)):
+    simulated = isinstance(pipeline_runner, ScenarioSource)
+    active = pipeline_runner is not None and pipeline_runner.is_active
+    now = datetime.now(timezone.utc).isoformat()
 
     return [
         {
-            'source': 'MAVLink pipeline',
-            'state': 'connected' if pipeline_connected else 'disconnected',
+            'source': 'Scenario simulator',
+            'state': ('simulator-active' if active else 'idle') if simulated else 'available',
             'packets_per_second': None,
             'latency_ms': None,
             'message_count': None,
-            'last_update': datetime.now(timezone.utc).isoformat(),
+            'last_update': now if simulated and active else None,
         },
         {
-            'source': 'Pixhawk / MAVLink',
-            'state': 'available',
-            'packets_per_second': 0,
+            'source': 'MAVLink pipeline',
+            'state': (
+                'connected' if active else 'disconnected'
+            ) if not simulated else ('unavailable' if not PIPELINE_AVAILABLE else 'available'),
+            'packets_per_second': None,
             'latency_ms': None,
-            'message_count': 0,
-            'last_update': None,
+            'message_count': None,
+            'last_update': now if (not simulated and active) else None,
         },
         {
             'source': 'ArduPilot SITL',

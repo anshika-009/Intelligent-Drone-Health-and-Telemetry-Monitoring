@@ -1,87 +1,81 @@
+"""
+Real telemetry path -> corrected rule engine, without any socket.
+
+The previous version of this test wrote a heartbeat-less .tlog and called
+PipelineRunner.start(), whose connect() now blocks waiting for a HEARTBEAT,
+so it hung forever. This version feeds MAVLink field dicts straight through
+the pipeline's normalizer, aggregator and backend adapter instead.
+"""
+
 import sys
-from datetime import datetime, timezone
+from pathlib import Path
 
-from pymavlink.dialects.v20 import common as mavlink2
+import pytest
 
-sys.path.insert(0, "telemetry_pipeline")
+PIPELINE_ROOT = Path(__file__).resolve().parents[4] / "telemetry_pipeline"
+sys.path.insert(0, str(PIPELINE_ROOT))
 
-from src.orchestrator.pipeline_runner import PipelineRunner
+pytest.importorskip(
+    "src.normalizer.mavlink_normalizer",
+    reason="telemetry_pipeline/ is not present in this checkout",
+)
+
+from src.aggregator.state_aggregator import StateAggregator
 from src.integration.backend_adapter import adapt_to_backend
+from src.normalizer.mavlink_normalizer import MAVLinkNormalizer
+from src.parser.mavlink_parser import ParsedMAVLinkMessage
+
 from app.services.rule_engine import IDHTMRuleEngine
 
 
-def test_pipeline_telemetry_triggers_ai_alerts():
-    mav = mavlink2.MAVLink(None)
+def feed(aggregator, normalizer, message_type: str, **fields) -> None:
+    normalized = normalizer.normalize(ParsedMAVLinkMessage(message_type, fields))
+    assert normalized
+    aggregator.update(normalized)
 
-    # Dangerous battery: 10.3 V
-    battery_msg = mav.sys_status_encode(
-        onboard_control_sensors_present=0,
-        onboard_control_sensors_enabled=0,
-        onboard_control_sensors_health=0,
-        load=500,
-        voltage_battery=10300,
-        current_battery=1500,
-        battery_remaining=20,
-        drop_rate_comm=0,
-        errors_comm=0,
-        errors_count1=0,
-        errors_count2=0,
-        errors_count3=0,
-        errors_count4=0,
-    )
 
-    # Dangerous acceleration:
-    # sqrt(20^2 + 20^2 + 20^2) = 34.64
-    imu_msg = mav.raw_imu_encode(
-        time_usec=0,
-        xacc=2039,
-        yacc=2039,
-        zacc=2039,
-        xgyro=0,
-        ygyro=0,
-        zgyro=0,
-        xmag=0,
-        ymag=0,
-        zmag=0,
-        id=0,
-        temperature=3500,
-    )
+def test_low_voltage_from_mavlink_is_critical():
+    aggregator, normalizer = StateAggregator(), MAVLinkNormalizer()
+    feed(aggregator, normalizer, "SYS_STATUS",
+         voltage_battery=10300, current_battery=1500, battery_remaining=20)
 
-    # Encode both messages into a temporary MAVLink log.
-    import tempfile
-    import struct
-    import time
+    event = adapt_to_backend(aggregator.get_state())
+    result = IDHTMRuleEngine(cells=3).evaluate_battery_state(event["battery_voltage"])
 
-    with tempfile.NamedTemporaryFile(suffix=".tlog") as f:
-        for msg in [battery_msg, imu_msg]:
-            encoded = msg.pack(mav)
-            f.write(struct.pack(">Q", int(time.time() * 1e6)))
-            f.write(encoded)
+    assert event["battery_voltage"] == pytest.approx(10.3)
+    assert result["status"] == "CRITICAL"
+    assert result["action"] == "Trigger automated RTL"
 
-        f.flush()
 
-        runner = PipelineRunner(f.name)
-        runner.start()
+def test_unknown_battery_remaining_stays_none_not_zero():
+    aggregator, normalizer = StateAggregator(), MAVLinkNormalizer()
+    feed(aggregator, normalizer, "SYS_STATUS",
+         voltage_battery=12000, current_battery=-1, battery_remaining=-1)
 
-        assert runner.poll_once()
-        assert runner.poll_once()
+    event = adapt_to_backend(aggregator.get_state())
+    assert event["battery_percentage"] is None     # unknown must never become 0 %
+    assert event["battery_current"] is None
 
-        state = runner.get_state()
-        event = adapt_to_backend(state)
 
-        engine = IDHTMRuleEngine()
+def test_imu_stream_with_real_shaking_triggers_vibration_alert():
+    aggregator, normalizer = StateAggregator(), MAVLinkNormalizer()
+    engine = IDHTMRuleEngine()
+    # +-2 g square wave on x, gravity on z (RAW_IMU units: milli-g-ish * 0.00981)
+    result = None
+    for i in range(60):
+        xacc = 2039 if i % 2 else -2039
+        feed(aggregator, normalizer, "RAW_IMU", xacc=xacc, yacc=0, zacc=1000, temperature=3500)
+        e = adapt_to_backend(aggregator.get_state())
+        result = engine.evaluate_motor_health(e["ax"], e["ay"], e["az"])
+    assert result["vibration_alert"] is True
 
-        battery_eval = engine.evaluate_battery_state(event["battery_voltage"])
-        motor_eval = engine.evaluate_motor_health(
-            event["ax"],
-            event["ay"],
-            event["az"],
-        )
 
-        assert battery_eval["status"] == "CRITICAL"
-        assert battery_eval["action"] == "Trigger automated RTL"
-
-        assert motor_eval["vibration_alert"] is True
-        assert motor_eval["risk"] == "Severe mechanical failure risk"
-
-        runner.stop()
+def test_steady_imu_stream_is_not_flagged():
+    aggregator, normalizer = StateAggregator(), MAVLinkNormalizer()
+    engine = IDHTMRuleEngine()
+    result = None
+    for _ in range(60):
+        feed(aggregator, normalizer, "RAW_IMU", xacc=0, yacc=0, zacc=1000, temperature=3500)
+        e = adapt_to_backend(aggregator.get_state())
+        result = engine.evaluate_motor_health(e["ax"], e["ay"], e["az"])
+    assert result["vibration_alert"] is False

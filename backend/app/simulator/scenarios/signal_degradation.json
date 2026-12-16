@@ -1,0 +1,8 @@
+{
+  "id": "signal_degradation",
+  "label": "Signal Degradation",
+  "description": "Communication strength decreases progressively.",
+  "faults": [
+    {"label": "comms_degradation", "signal": "signal_strength", "type": "ramp", "start_s": 15, "end_s": 100, "to": 15}
+  ]
+}

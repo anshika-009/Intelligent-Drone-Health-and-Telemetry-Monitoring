@@ -1,6 +1,8 @@
-fastapi==0.116.1
-uvicorn[standard]==0.35.0
-pydantic==2.11.7
+fastapi>=0.116
+uvicorn[standard]>=0.35
+pydantic>=2.11
 pymavlink
-pyjwt[crypto]==2.10.1
-psycopg[binary]==3.2.3
+pyjwt[crypto]>=2.10
+psycopg[binary]>=3.2.3
+python-dotenv>=1.0
+numpy>=1.26

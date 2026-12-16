@@ -1,0 +1,9 @@
+{
+  "id": "motor_vibration",
+  "label": "Motor Vibration",
+  "description": "Motor vibration rises, indicating possible bearing wear.",
+  "faults": [
+    {"label": "motor_bearing_wear", "signal": "vibration", "type": "ramp", "start_s": 15, "end_s": 100, "to": 0.8},
+    {"label": "motor_bearing_wear", "signal": "temperature", "type": "ramp", "start_s": 30, "end_s": 110, "to": 66}
+  ]
+}

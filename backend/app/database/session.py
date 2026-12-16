@@ -162,6 +162,22 @@ def initialize() -> None:
     )
     """)
     _run("CREATE INDEX IF NOT EXISTS flight_telemetry_flight_idx ON flight_telemetry (flight_id, timestamp)")
+    _run("""
+    CREATE TABLE IF NOT EXISTS maintenance_tasks (
+        id              BIGSERIAL PRIMARY KEY,
+        user_id         TEXT NOT NULL REFERENCES users(user_id),
+        drone_id        TEXT NOT NULL DEFAULT 'DRONE-01',
+        component       TEXT NOT NULL,
+        issue           TEXT NOT NULL,
+        recommendation  TEXT NOT NULL DEFAULT '',
+        severity        TEXT NOT NULL DEFAULT 'Medium',
+        status          TEXT NOT NULL DEFAULT 'Pending',
+        source          TEXT NOT NULL DEFAULT 'operator',
+        created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+    """)
+    _run("CREATE INDEX IF NOT EXISTS maintenance_user_idx ON maintenance_tasks (user_id, created_at DESC)")
 
 
 # --------------------------------------------------------------------------
@@ -422,3 +438,79 @@ def get_flight(flight_id: int, user_id: str) -> dict | None:
         "ended_at": _iso(flight["ended_at"]),
         "telemetry": samples,
     }
+
+
+# --------------------------------------------------------------------------
+# Maintenance tasks
+# --------------------------------------------------------------------------
+
+def _maintenance_row(row: dict) -> dict:
+    return {
+        "id": f"MNT-{row['id']:03d}",
+        "drone_id": row["drone_id"],
+        "component": row["component"],
+        "issue": row["issue"],
+        "recommendation": row["recommendation"],
+        "severity": row["severity"],
+        "status": row["status"],
+        "source": row["source"],
+        "created_at": _iso(row["created_at"]),
+        "updated_at": _iso(row["updated_at"]),
+    }
+
+
+def _parse_maintenance_id(item_id: str) -> int | None:
+    digits = item_id.removeprefix("MNT-")
+    return int(digits) if digits.isdigit() else None
+
+
+def list_maintenance(user_id: str) -> list[dict]:
+    rows = _run(
+        "SELECT * FROM maintenance_tasks WHERE user_id = %s ORDER BY created_at DESC",
+        (user_id,),
+        fetch="all",
+    )
+    return [_maintenance_row(r) for r in rows or []]
+
+
+def create_maintenance(user_id: str, data: dict) -> dict:
+    ensure_user(user_id)
+    row = _run(
+        """
+        INSERT INTO maintenance_tasks
+            (user_id, drone_id, component, issue, recommendation, severity, source)
+        VALUES (%s,%s,%s,%s,%s,%s,%s)
+        RETURNING *
+        """,
+        (
+            user_id,
+            data.get("drone_id", "DRONE-01"),
+            data["component"],
+            data["issue"],
+            data.get("recommendation", ""),
+            data.get("severity", "Medium"),
+            data.get("source", "operator"),
+        ),
+        fetch="one",
+    )
+    return _maintenance_row(row)
+
+
+def update_maintenance(user_id: str, item_id: str, changes: dict) -> dict | None:
+    numeric_id = _parse_maintenance_id(item_id)
+    if numeric_id is None or not changes:
+        return None
+    allowed = {k: v for k, v in changes.items() if k in {"status", "severity", "recommendation"}}
+    if not allowed:
+        return None
+    assignments = ", ".join(f"{column} = %s" for column in allowed)
+    row = _run(
+        f"""
+        UPDATE maintenance_tasks SET {assignments}, updated_at = now()
+        WHERE id = %s AND user_id = %s
+        RETURNING *
+        """,
+        (*allowed.values(), numeric_id, user_id),
+        fetch="one",
+    )
+    return _maintenance_row(row) if row else None
