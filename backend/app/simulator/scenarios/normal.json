@@ -1,0 +1,6 @@
+{
+  "id": "normal",
+  "label": "Normal Flight",
+  "description": "Stable telemetry across all systems.",
+  "faults": []
+}

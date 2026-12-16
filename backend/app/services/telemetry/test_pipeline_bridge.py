@@ -1,4 +1,11 @@
 import unittest
+
+import pytest
+
+pytest.importorskip(
+    "src.models.vehicle_state",
+    reason="telemetry_pipeline/ is not present in this checkout",
+)
 from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 

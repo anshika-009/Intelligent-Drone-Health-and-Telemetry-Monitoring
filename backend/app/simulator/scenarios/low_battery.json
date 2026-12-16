@@ -1,0 +1,8 @@
+{
+  "id": "low_battery",
+  "label": "Low Battery",
+  "description": "Battery decreases toward warning thresholds.",
+  "faults": [
+    {"label": "battery_depletion", "signal": "battery_percentage", "type": "ramp", "start_s": 10, "end_s": 90, "to": 12}
+  ]
+}

@@ -18,6 +18,8 @@ services:
       IDHTM_ENV: development
       DATABASE_URL: postgresql://idhtm:idhtm_dev@postgres:5432/idhtm
       MAVLINK_URL: "tcp:host.docker.internal:5762"
+      TELEMETRY_SOURCE: "${TELEMETRY_SOURCE:-auto}"
+      BATTERY_CELLS: "${BATTERY_CELLS:-3}"
       CLERK_JWKS_URL: "${CLERK_JWKS_URL}"
     ports:
       - "8000:8000"
