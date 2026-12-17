@@ -25,9 +25,21 @@ Fault profiles live in app/simulator/scenarios/*.json:
     }
 
 Fault types
-  ramp : value moves linearly from its nominal value to `to`
-         between start_s and end_s, then holds `to`.
+  ramp : the signal drifts away from its nominal trend, reaching `to`
+         (the nominal value at end_s is the reference) at end_s, and then
+         keeps following the nominal trend with that constant offset - so
+         a depleted battery keeps draining, a hot motor keeps warming.
   set  : from start_s onwards the value is forced to `value`.
+
+Each sample also carries `sim_fault_severity` (0..1): how far the faulted
+signals have actually deviated from what they would have been without the
+fault, normalised per signal (SEVERITY_SCALE). A fault that has *started*
+(it is in `sim_fault_label`) can still have severity ~0, so training labels
+should be derived from severity, not from the label string.
+
+Randomised flights (see backend/ml/generate_dataset.py) pass `spec` (an
+ad-hoc scenario dict) and `params` (nominal-flight variation) instead of a
+scenario id.
 
 Derived signals stay consistent with the faults: pack voltage follows
 the (possibly faulted) battery percentage with load sag, accelerometer
@@ -47,6 +59,25 @@ from typing import Any
 
 G = 9.80665
 SCENARIO_DIR = Path(__file__).resolve().parents[2] / "simulator" / "scenarios"
+
+# How much deviation counts as "fully faulted" for each signal.
+SEVERITY_SCALE = {
+    "battery_percentage": 40.0,
+    "signal_strength": 50.0,
+    "vibration": 0.6,
+    "temperature": 25.0,
+    "gps_satellites": 8.0,
+}
+
+DEFAULT_PARAMS = {
+    "battery_start": 96.0,     # % at t=0
+    "drain_per_s": 0.03,       # % per second
+    "signal_base": 92.0,
+    "vib_base": 0.12,          # g
+    "temp_base": 38.0,         # deg C at t=0
+    "temp_rise": 7.0,          # deg C added as the airframe warms up
+    "noise_scale": 1.0,
+}
 
 # State-of-charge -> open-circuit cell voltage (LiPo, piecewise linear).
 _OCV = [(0, 3.30), (10, 3.50), (20, 3.62), (50, 3.78), (80, 3.98), (100, 4.20)]
@@ -80,10 +111,20 @@ class ScenarioSource:
         sample_hz: float = 5.0,
         speed: float | None = None,
         cells: int | None = None,
+        spec: dict | None = None,
+        params: dict | None = None,
+        start_time: datetime | None = None,
     ) -> None:
         self.scenarios = load_scenarios()
+        if spec is not None:
+            self.scenarios[spec["id"]] = spec
+            scenario = spec["id"]
         if scenario not in self.scenarios:
             raise KeyError(scenario)
+
+        self.params = {**DEFAULT_PARAMS, **(params or {})}
+        # Fixed start makes generated timestamps reproducible (datasets).
+        self.start_time = start_time
 
         self.scenario_id = scenario
         self.seed = int(os.environ.get("SIM_SEED", "42")) if seed is None else seed
@@ -161,37 +202,76 @@ class ScenarioSource:
     def _reset_state(self) -> None:
         self.t = 0.0
         self._rng = random.Random(f"{self.seed}:{self.scenario_id}")
-        self._started_at = datetime.now(timezone.utc)
+        self._started_at = self.start_time or datetime.now(timezone.utc)
         self._state: dict[str, Any] = {}
 
     def _nominal(self, t: float) -> dict[str, float]:
         rng = self._rng
+        p = self.params
+        n = p["noise_scale"]
         load = 0.55 + 0.10 * math.sin(t / 7.0)
         return {
-            "battery_percentage": 96.0 - 0.03 * t,
-            "signal_strength": 92.0 + 3.0 * math.sin(t / 11.0) + rng.gauss(0, 0.8),
+            "battery_percentage": p["battery_start"] - p["drain_per_s"] * t,
+            "signal_strength": p["signal_base"] + 3.0 * math.sin(t / 11.0) + rng.gauss(0, 0.8 * n),
             "gps_satellites": 13.0 + rng.choice([-1, 0, 0, 1]),
-            "vibration": max(0.02, 0.12 + 0.03 * (load - 0.55) / 0.1 + rng.gauss(0, 0.01)),
-            "temperature": 38.0 + 7.0 * (1 - math.exp(-t / 120.0)) + rng.gauss(0, 0.2),
+            "vibration": max(
+                0.02,
+                p["vib_base"] + 0.03 * (load - 0.55) / 0.1 + rng.gauss(0, 0.01 * n),
+            ),
+            "temperature": p["temp_base"]
+            + p["temp_rise"] * (1 - math.exp(-t / 120.0))
+            + rng.gauss(0, 0.2 * n),
             "gps_fix": True,
             "_load": load,
         }
 
-    def _apply_faults(self, values: dict[str, Any], t: float) -> list[str]:
-        active: list[str] = []
+    def _nominal_mean(self, t: float, signal: str) -> float:
+        """Noise-free nominal value of a signal at time t (used as the
+        reference a ramp fault is measured against)."""
+        p = self.params
+        load = 0.55 + 0.10 * math.sin(t / 7.0)
+        if signal == "battery_percentage":
+            return p["battery_start"] - p["drain_per_s"] * t
+        if signal == "signal_strength":
+            return p["signal_base"] + 3.0 * math.sin(t / 11.0)
+        if signal == "vibration":
+            return p["vib_base"] + 0.03 * (load - 0.55) / 0.1
+        if signal == "temperature":
+            return p["temp_base"] + p["temp_rise"] * (1 - math.exp(-t / 120.0))
+        if signal == "gps_satellites":
+            return 13.0
+        raise KeyError(signal)
+
+    def _apply_faults(
+        self, values: dict[str, Any], t: float
+    ) -> tuple[list[str], dict[str, float]]:
+        """Apply active faults in place. Returns (active labels, severity
+        per label in 0..1 measured as deviation from the unfaulted value)."""
+        severities: dict[str, float] = {}
         for fault in self.scenarios[self.scenario_id]["faults"]:
             start = fault["start_s"]
             if t < start:
                 continue
             signal = fault["signal"]
+            before = values[signal]
             if fault["type"] == "ramp":
                 end = fault["end_s"]
                 progress = _clamp((t - start) / max(end - start, 1e-9), 0.0, 1.0)
-                values[signal] = values[signal] + (fault["to"] - values[signal]) * progress
+                offset = fault["to"] - self._nominal_mean(end, signal)
+                after = before + offset * progress
             elif fault["type"] == "set":
-                values[signal] = fault["value"]
-            active.append(fault["label"])
-        return sorted(set(active))
+                after = fault["value"]
+            else:
+                raise ValueError(f"unknown fault type {fault['type']!r}")
+            values[signal] = after
+
+            if signal == "gps_fix":
+                deviation = 1.0 if (before and not after) else 0.0
+            else:
+                deviation = min(1.0, abs(after - before) / SEVERITY_SCALE[signal])
+            label = fault["label"]
+            severities[label] = max(severities.get(label, 0.0), deviation)
+        return sorted(severities), severities
 
     def step(self, dt: float) -> dict[str, Any]:
         """Advance the simulation by dt seconds and return the new sample."""
@@ -200,7 +280,7 @@ class ScenarioSource:
         rng = self._rng
 
         v = self._nominal(t)
-        labels = self._apply_faults(v, t)
+        labels, severities = self._apply_faults(v, t)
         load = v.pop("_load")
 
         battery = _clamp(v["battery_percentage"], 0.0, 100.0)
@@ -271,5 +351,7 @@ class ScenarioSource:
             # Ground truth for ML training / evaluation (not a real sensor).
             "sim_scenario": self.scenario_id,
             "sim_fault_label": "+".join(labels) if labels else "normal",
+            "sim_fault_severity": round(max(severities.values(), default=0.0), 4),
+            "sim_fault_severities": {k: round(x, 4) for k, x in severities.items()},
         }
         return dict(self._state)

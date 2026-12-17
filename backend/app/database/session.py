@@ -17,6 +17,7 @@ from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Json
 
 DATABASE_URL = os.environ.get(
     "DATABASE_URL",
@@ -72,6 +73,21 @@ def _to_dt(value: Any) -> datetime:
 
 def _iso(value: Any) -> str | None:
     return value.isoformat() if isinstance(value, datetime) else value
+
+
+# Columns added to flight_telemetry for ML. Order matters: it is the order
+# used by persist_telemetry's INSERT.
+ML_TELEMETRY_COLUMNS: list[tuple[str, str]] = [
+    ("ax", "DOUBLE PRECISION"),
+    ("ay", "DOUBLE PRECISION"),
+    ("az", "DOUBLE PRECISION"),
+    ("battery_current", "DOUBLE PRECISION"),
+    ("motor_outputs", "JSONB"),
+    ("source", "TEXT"),                  # 'simulator' | NULL (real MAVLink)
+    ("sim_scenario", "TEXT"),
+    ("sim_fault_label", "TEXT"),         # simulator ground truth, never a sensor
+    ("sim_fault_severity", "DOUBLE PRECISION"),
+]
 
 
 def initialize() -> None:
@@ -162,6 +178,11 @@ def initialize() -> None:
     )
     """)
     _run("CREATE INDEX IF NOT EXISTS flight_telemetry_flight_idx ON flight_telemetry (flight_id, timestamp)")
+    # ML training data (Step 2): the raw signals the models need that used
+    # to be dropped, plus simulator ground truth. All nullable so existing
+    # rows and real MAVLink flights (no ground truth) stay valid.
+    for column, sql_type in ML_TELEMETRY_COLUMNS:
+        _run(f"ALTER TABLE flight_telemetry ADD COLUMN IF NOT EXISTS {column} {sql_type}")
     _run("""
     CREATE TABLE IF NOT EXISTS maintenance_tasks (
         id              BIGSERIAL PRIMARY KEY,
@@ -350,36 +371,51 @@ def get_flight_home(flight_id: int) -> dict | None:
     return {"started_at": _iso(row["started_at"]), "home": home}
 
 
+PERSIST_COLUMNS = [
+    "flight_id", "timestamp", "latitude", "longitude", "altitude", "ground_speed",
+    "airspeed", "vertical_speed", "heading", "flight_mode", "battery_percentage",
+    "battery_voltage", "signal_strength", "gps_fix", "gps_satellites",
+    "vibration", "temperature", "health_score",
+    *[name for name, _ in ML_TELEMETRY_COLUMNS],
+]
+
+
 def persist_telemetry(flight_id: int, event: dict[str, Any]) -> None:
+    motors = event.get("motor_outputs")
+    values = (
+        flight_id,
+        _to_dt(event.get("timestamp")),
+        event.get("latitude"),
+        event.get("longitude"),
+        event.get("altitude"),
+        event.get("ground_speed"),
+        event.get("airspeed"),
+        event.get("vertical_speed"),
+        event.get("heading"),
+        event.get("flight_mode"),
+        event.get("battery_percentage"),
+        event.get("battery_voltage"),
+        event.get("signal_strength"),
+        None if event.get("gps_fix") is None else bool(event.get("gps_fix")),
+        event.get("gps_satellites"),
+        event.get("vibration"),
+        event.get("temperature"),
+        event.get("health_score"),
+        event.get("ax"),
+        event.get("ay"),
+        event.get("az"),
+        event.get("battery_current"),
+        None if motors is None else Json(list(motors)),
+        event.get("source"),
+        event.get("sim_scenario"),
+        event.get("sim_fault_label"),
+        event.get("sim_fault_severity"),
+    )
+    placeholders = ",".join(["%s"] * len(PERSIST_COLUMNS))
     _run(
-        """
-        INSERT INTO flight_telemetry (
-            flight_id, timestamp, latitude, longitude, altitude, ground_speed,
-            airspeed, vertical_speed, heading, flight_mode, battery_percentage,
-            battery_voltage, signal_strength, gps_fix, gps_satellites,
-            vibration, temperature, health_score
-        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-        """,
-        (
-            flight_id,
-            _to_dt(event.get("timestamp")),
-            event.get("latitude"),
-            event.get("longitude"),
-            event.get("altitude"),
-            event.get("ground_speed"),
-            event.get("airspeed"),
-            event.get("vertical_speed"),
-            event.get("heading"),
-            event.get("flight_mode"),
-            event.get("battery_percentage"),
-            event.get("battery_voltage"),
-            event.get("signal_strength"),
-            None if event.get("gps_fix") is None else bool(event.get("gps_fix")),
-            event.get("gps_satellites"),
-            event.get("vibration"),
-            event.get("temperature"),
-            event.get("health_score"),
-        ),
+        f"INSERT INTO flight_telemetry ({', '.join(PERSIST_COLUMNS)}) "
+        f"VALUES ({placeholders})",
+        values,
     )
 
 
