@@ -134,8 +134,8 @@ def test_bad_or_unusable_models_fall_back_with_a_reason(tmp_path):
     assert load_detector(str(tmp_path))[0].info["name"] == "robust-z-baseline"
 
     (tmp_path / "model_meta.json").write_text(json.dumps(good_meta()))
-    detector, note = load_detector(str(tmp_path))            # valid meta, no loader yet
-    assert detector.info["name"] == "robust-z-baseline" and "not implemented" in note
+    detector, note = load_detector(str(tmp_path))            # valid meta, missing model.joblib
+    assert detector.info["name"] == "robust-z-baseline" and "cannot read model" in note
 
 
 def test_validate_meta_rejects_mismatches():
@@ -144,6 +144,111 @@ def test_validate_meta_rejects_mismatches():
         validate_meta({k: v for k, v in good_meta().items() if k != "threshold"})
     with pytest.raises(ModelLoadError):
         validate_meta(good_meta(feature_names=["made_up_feature"]))
+    with pytest.raises(ModelLoadError):
+        validate_meta(good_meta(feature_names=[]))
+    with pytest.raises(ModelLoadError):
+        validate_meta(good_meta(feature_schema_version=FEATURE_SCHEMA_VERSION + 1))
+
+
+def test_trained_iforest_fixture_loads_scores_and_rejects_mismatch(tmp_path, monkeypatch):
+    import importlib
+    import joblib
+    import numpy as np
+    import pandas as pd
+    from ml.train_iforest import MODEL_FEATURES, train_from_dataframe
+
+    # Verify importing the model package never invokes joblib.load at import time.
+    called = []
+    orig_load = joblib.load
+    monkeypatch.setattr(joblib, "load", lambda *a, **kw: called.append(a))
+    import ml.models.iforest_v2 as pkg
+    importlib.reload(pkg)
+    assert called == []
+    monkeypatch.setattr(joblib, "load", orig_load)
+
+    rng = np.random.default_rng(7)
+    rows = []
+    for split, fid, count in [("train", "f-tr", 40), ("val", "f-val", 20)]:
+        for i in range(count):
+            row = {
+                "flight_id": fid,
+                "t_end": float(10 + 5 * i),
+                "split": split,
+                "source": "fixture",
+                "flight_kind": "normal",
+                "battery_cells": 3,
+                "is_anomalous": 0,
+                "fault_severity": 0.0,
+                "n_samples": 10.0,
+                "cell_voltage_mean": float(3.85 + rng.normal(0, 0.03)),
+                "cell_voltage_min": float(3.82 + rng.normal(0, 0.03)),
+                "cell_voltage_slope_per_min": float(-0.02 + rng.normal(0, 0.01)),
+                "battery_current_mean": float(15.0 + rng.normal(0, 1.0)),
+                "battery_current_std": float(0.4 + abs(rng.normal(0, 0.1))),
+                "vibration_g": float(0.12 + abs(rng.normal(0, 0.02))),
+                "vibration_axis_max_g": float(0.09 + abs(rng.normal(0, 0.02))),
+                "ground_speed_mean": float(6.0 + rng.normal(0, 0.5)),
+                "ground_speed_std": float(0.5 + abs(rng.normal(0, 0.1))),
+                "vertical_speed_mean": float(rng.normal(0, 0.1)),
+                "phase_code": 3.0,
+                "valid_battery": 1.0,
+                "valid_imu": 1.0,
+                "valid_motors": 0.0,
+                "valid_signal": 0.0,
+                "valid_gps": 0.0,
+                "valid_temperature": 0.0,
+            }
+            for f in MODEL_FEATURES:
+                row.setdefault(f, float("nan"))
+            rows.append(row)
+
+    df = pd.DataFrame(rows)
+    model_dir = tmp_path / "iforest_fixture"
+    meta = train_from_dataframe(df, out_dir=model_dir, seed=1, n_estimators=50, trained_on="fixture")
+    assert meta["feature_schema_version"] == FEATURE_SCHEMA_VERSION
+
+    detector, note = load_detector(str(model_dir))
+    assert note is None
+    assert detector.info["name"] == "iforest-v2"
+
+    normal_feats = {f: rows[0][f] for f in FEATURE_NAMES}
+    res_norm = detector.score(normal_feats)
+    assert res_norm["ready"] is True
+    assert 0.0 <= res_norm["score"] <= 1.0
+    assert isinstance(res_norm["top"], list) and len(res_norm["top"]) <= 3
+
+    extreme_feats = dict(normal_feats)
+    extreme_feats["vibration_g"] = 2.5
+    extreme_feats["cell_voltage_mean"] = 2.8
+    res_anom = detector.score(extreme_feats)
+    assert res_anom["ready"] is True
+    assert res_anom["score"] > res_norm["score"]
+
+    # Works inside AIService without warming up
+    ai = AIService(cells=3, detector=detector, push_hz=5.0)
+    blocks = run_scenario("normal", seconds=20, service=ai)
+    assert blocks[-1]["status"] == "ok" and blocks[-1]["model"]["name"] == "iforest-v2"
+
+    # Reject mismatched feature list or schema version
+    bad_feat_dir = tmp_path / "bad_feat"
+    bad_feat_dir.mkdir()
+    (bad_feat_dir / "model.joblib").write_bytes((model_dir / "model.joblib").read_bytes())
+    (bad_feat_dir / "model_meta.json").write_text(
+        json.dumps({**meta, "feature_names": ["nonexistent_feature"]})
+    )
+    fallback_det, fallback_note = load_detector(str(bad_feat_dir))
+    assert fallback_det.info["name"] == "robust-z-baseline"
+    assert "unknown features" in fallback_note
+
+    bad_ver_dir = tmp_path / "bad_ver"
+    bad_ver_dir.mkdir()
+    (bad_ver_dir / "model.joblib").write_bytes((model_dir / "model.joblib").read_bytes())
+    (bad_ver_dir / "model_meta.json").write_text(
+        json.dumps({**meta, "feature_schema_version": FEATURE_SCHEMA_VERSION + 99})
+    )
+    fallback_det2, fallback_note2 = load_detector(str(bad_ver_dir))
+    assert fallback_det2.info["name"] == "robust-z-baseline"
+    assert "feature schema" in fallback_note2
 
 
 # ---------------------------------------------------------------------- DB

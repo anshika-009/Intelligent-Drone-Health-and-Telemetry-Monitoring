@@ -107,3 +107,65 @@ class RobustZDetector:
             for n, v, m, z in zs[:3]
         ]
         return {"ready": True, "score": round(score, 4), "top": top}
+
+
+class IForestDetector:
+    """Trained scikit-learn Isolation Forest v2 wrapper implementing ``Detector``."""
+
+    def __init__(self, model: object, meta: Mapping) -> None:
+        self._model = model
+        self._meta = dict(meta)
+        self._feature_names: list[str] = list(meta["feature_names"])
+        self._medians: dict[str, float] = {
+            k: float(v) for k, v in (meta.get("medians") or {}).items()
+        }
+        self._stats: dict[str, dict[str, float]] = dict(meta.get("feature_stats") or {})
+        cal = meta.get("score_calibration") or {}
+        self._raw_low = float(cal.get("raw_low", 0.35))
+        self._raw_high = float(cal.get("raw_high", 0.78))
+        self.threshold = float(meta["threshold"])
+
+        limits = list(meta.get("limits") or [])
+        if not limits:
+            limits = [f"requires scikit-learn=={meta['sklearn_version']}"]
+
+        self.info = {
+            "name": str(meta.get("model_name", "iforest-v2")),
+            "kind": "trained Isolation Forest",
+            "version": str(meta.get("model_version", "2.0.0")),
+            "trained_on": str(meta["trained_on"]),
+            "threshold": self.threshold,
+            "limits": limits,
+        }
+
+    def reset(self) -> None:
+        # Stateless per-window scoring; nothing per-flight to clear.
+        return None
+
+    def _raw_to_score(self, raw_neg: float) -> float:
+        span = max(self._raw_high - self._raw_low, 1e-6)
+        return float(max(0.0, min(1.0, (raw_neg - self._raw_low) / span)))
+
+    def score(self, feats: Mapping[str, float]) -> dict:
+        from ml.features import fill_missing
+
+        subset = {name: feats.get(name, math.nan) for name in self._feature_names}
+        filled = fill_missing(subset, self._medians)
+        vec = np.asarray([[filled[name] for name in self._feature_names]], dtype=float)
+        raw_neg = float(-self._model.score_samples(vec)[0])
+        score = self._raw_to_score(raw_neg)
+
+        zs = []
+        for name, st in self._stats.items():
+            v = feats.get(name, math.nan)
+            if v is None or not math.isfinite(float(v)):
+                continue
+            med = float(st["median"])
+            scale = max(float(st["scale"]), 1e-6)
+            zs.append((name, float(v), med, (float(v) - med) / scale))
+        zs.sort(key=lambda r: abs(r[3]), reverse=True)
+        top = [
+            {"feature": n, "value": round(v, 4), "baseline": round(m, 4), "z": round(z, 2)}
+            for n, v, m, z in zs[:3]
+        ]
+        return {"ready": True, "score": round(score, 4), "top": top}

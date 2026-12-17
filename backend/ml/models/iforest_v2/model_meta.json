@@ -1,0 +1,141 @@
+{
+  "model_name": "iforest-v2",
+  "model_version": "2.0.0",
+  "feature_names": [
+    "cell_voltage_mean",
+    "cell_voltage_min",
+    "cell_voltage_slope_per_min",
+    "battery_current_mean",
+    "battery_current_std",
+    "battery_pct_slope_per_min",
+    "internal_resistance_ohm",
+    "vibration_g",
+    "vibration_axis_max_g",
+    "vibration_reported_mean",
+    "motor_mean",
+    "motor_spread",
+    "ground_speed_mean",
+    "ground_speed_std",
+    "vertical_speed_mean",
+    "phase_code",
+    "temperature_mean",
+    "temperature_slope_per_min",
+    "signal_mean",
+    "signal_min",
+    "signal_slope_per_min",
+    "gps_sats_min",
+    "gps_fix_frac",
+    "valid_battery",
+    "valid_imu",
+    "valid_motors",
+    "valid_signal",
+    "valid_gps",
+    "valid_temperature"
+  ],
+  "feature_schema_version": 1,
+  "sklearn_version": "1.10.0",
+  "numpy_version": "2.5.5",
+  "threshold": 0.4155,
+  "trained_on": "kios normal flights (5 train / 1 val flights, 790 train windows)",
+  "sources": [
+    "kios"
+  ],
+  "n_estimators": 200,
+  "n_flights": 6,
+  "n_train_flights": 5,
+  "n_val_flights": 1,
+  "n_windows": 790,
+  "n_val_windows": 144,
+  "seed": 1,
+  "trained_at": "2026-12-17T19:23:51.289347+00:00",
+  "git_commit": "unknown",
+  "score_calibration": {
+    "raw_low": 0.390265,
+    "raw_high": 0.780095
+  },
+  "medians": {
+    "cell_voltage_mean": 3.857657,
+    "cell_voltage_min": 3.846917,
+    "cell_voltage_slope_per_min": -0.015138,
+    "battery_current_mean": 18.485025,
+    "battery_current_std": 0.164857,
+    "battery_pct_slope_per_min": 0.0,
+    "internal_resistance_ohm": 0.00523,
+    "vibration_g": 0.135327,
+    "vibration_axis_max_g": 0.116014,
+    "vibration_reported_mean": 0.0,
+    "motor_mean": 0.0,
+    "motor_spread": 0.0,
+    "ground_speed_mean": 1.637444,
+    "ground_speed_std": 1.336424,
+    "vertical_speed_mean": -0.005915,
+    "phase_code": 3.0,
+    "temperature_mean": 0.0,
+    "temperature_slope_per_min": 0.0,
+    "signal_mean": 0.0,
+    "signal_min": 0.0,
+    "signal_slope_per_min": 0.0,
+    "gps_sats_min": 0.0,
+    "gps_fix_frac": 0.0,
+    "valid_battery": 1.0,
+    "valid_imu": 1.0,
+    "valid_motors": 0.0,
+    "valid_signal": 0.0,
+    "valid_gps": 0.0,
+    "valid_temperature": 0.0
+  },
+  "feature_stats": {
+    "cell_voltage_mean": {
+      "median": 3.857657,
+      "scale": 0.20027
+    },
+    "cell_voltage_min": {
+      "median": 3.846917,
+      "scale": 0.195889
+    },
+    "cell_voltage_slope_per_min": {
+      "median": -0.015138,
+      "scale": 0.040125
+    },
+    "battery_current_mean": {
+      "median": 18.485025,
+      "scale": 2.520035
+    },
+    "battery_current_std": {
+      "median": 0.164857,
+      "scale": 0.130203
+    },
+    "internal_resistance_ohm": {
+      "median": 0.00523,
+      "scale": 0.005007
+    },
+    "vibration_g": {
+      "median": 0.135327,
+      "scale": 0.136672
+    },
+    "vibration_axis_max_g": {
+      "median": 0.116014,
+      "scale": 0.103031
+    },
+    "ground_speed_mean": {
+      "median": 1.637444,
+      "scale": 2.022556
+    },
+    "ground_speed_std": {
+      "median": 1.336424,
+      "scale": 0.591465
+    },
+    "vertical_speed_mean": {
+      "median": -0.005915,
+      "scale": 0.011133
+    },
+    "phase_code": {
+      "median": 3.0,
+      "scale": 0.96691
+    }
+  },
+  "limits": [
+    "requires scikit-learn==1.10.0",
+    "trained only on KIOS normal flights (lacks GPS, RF signal, temperature, and motor channels)"
+  ]
+}
