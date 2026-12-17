@@ -47,8 +47,8 @@
   "n_windows": 790,
   "n_val_windows": 144,
   "seed": 1,
-  "trained_at": "2026-12-17T19:23:51.289347+00:00",
-  "git_commit": "unknown",
+  "trained_at": "2026-12-17T20:29:52.472804+00:00",
+  "git_commit": "16819a9",
   "score_calibration": {
     "raw_low": 0.390265,
     "raw_high": 0.780095
