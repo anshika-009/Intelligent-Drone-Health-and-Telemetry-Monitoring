@@ -262,6 +262,10 @@ def _changed(prev: dict, cur: dict) -> bool:
         or moved("battery_percentage", 0.5)
         or moved("signal_strength", 2)
         or moved("health_score", 1)
+        # ML-relevant signals: without these a slow vibration/temperature
+        # ramp would only be recorded by the 10 s heartbeat.
+        or moved("vibration", 0.02)
+        or moved("temperature", 0.5)
     )
 
 

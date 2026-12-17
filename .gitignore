@@ -34,3 +34,6 @@ __pycache__/
 # IDE files
 .vscode/
 .idea/
+
+# Exported / downloaded ML datasets (can be large; never commit)
+backend/data/

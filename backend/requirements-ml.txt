@@ -1,0 +1,5 @@
+# Training / evaluation only. NOT installed in the runtime Docker image.
+-r requirements.txt
+pandas>=2.2
+scikit-learn>=1.9,<2
+joblib>=1.4
