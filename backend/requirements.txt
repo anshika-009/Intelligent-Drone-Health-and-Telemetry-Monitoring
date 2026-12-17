@@ -6,3 +6,5 @@ pyjwt[crypto]>=2.10
 psycopg[binary]>=3.2.3
 python-dotenv>=1.0
 numpy>=1.26
+scikit-learn==1.10.0
+joblib>=1.4
