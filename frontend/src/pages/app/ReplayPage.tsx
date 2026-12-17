@@ -17,9 +17,21 @@ type TelemetrySample = {
   gps_fix: boolean | null;
 };
 
+type AiPredictionPoint = {
+  id?: number;
+  ts: string;
+  mode: string;
+  model_name: string;
+  model_version: string;
+  status: string;
+  score: number | null;
+  level: string | null;
+};
+
 type FlightDetail = {
   id: number;
   telemetry: TelemetrySample[];
+  ai_predictions?: AiPredictionPoint[];
 };
 
 type FlightListItem = { id: number; samples: number };
@@ -183,6 +195,32 @@ export function ReplayPage() {
   const startTime = new Date(samples[0].timestamp).toLocaleTimeString();
   const endTime = new Date(samples[samples.length - 1].timestamp).toLocaleTimeString();
 
+  const tStartMs = new Date(samples[0].timestamp).getTime();
+  const tEndMs = new Date(samples[samples.length - 1].timestamp).getTime();
+  const spanMs = Math.max(1, tEndMs - tStartMs);
+
+  const aiPoints = (flight.ai_predictions ?? [])
+    .filter((p) => p.status === 'ok' && p.score != null)
+    .map((p) => {
+      const ms = new Date(p.ts).getTime();
+      const x = Math.max(0, Math.min(100, ((ms - tStartMs) / spanMs) * 100));
+      const score = Math.max(0, Math.min(1, p.score as number));
+      return { ...p, x, score, y: 100 - score * 84 - 8 };
+    });
+
+  const currentAiPoint = aiPoints.length > 0
+    ? aiPoints.reduce((best, pt) =>
+        Math.abs(pt.x - progress) < Math.abs(best.x - progress) ? pt : best,
+      )
+    : null;
+
+  const aiPolyline = aiPoints.map((pt) => `${pt.x.toFixed(2)},${pt.y.toFixed(2)}`).join(' ');
+  const aiArea = aiPoints.length > 1
+    ? `M ${aiPoints[0].x.toFixed(2)} 92 ` +
+      aiPoints.map((pt) => `L ${pt.x.toFixed(2)} ${pt.y.toFixed(2)}`).join(' ') +
+      ` L ${aiPoints[aiPoints.length - 1].x.toFixed(2)} 92 Z`
+    : '';
+
   return (
     <div className="page">
       <SectionHeading
@@ -233,6 +271,31 @@ export function ReplayPage() {
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="replay-ai-overlay" aria-label="Stored AI anomaly score timeline">
+          <div className="replay-ai-head">
+            <span>AI anomaly score (shadow log)</span>
+            <span>
+              {currentAiPoint
+                ? `${Math.round(currentAiPoint.score * 100)}/100 (${currentAiPoint.level ?? 'ok'}) · ${currentAiPoint.model_name}`
+                : 'No stored AI scores for this flight'}
+            </span>
+          </div>
+          {aiPoints.length > 0 && (
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="replay-ai-chart">
+              {/* 0.40 watch and 0.70 anomaly threshold reference lines */}
+              <line x1="0" x2="100" y1={100 - 0.4 * 84 - 8} y2={100 - 0.4 * 84 - 8} className="replay-ai-ref watch" />
+              <line x1="0" x2="100" y1={100 - 0.7 * 84 - 8} y2={100 - 0.7 * 84 - 8} className="replay-ai-ref anomaly" />
+              {aiArea && <path d={aiArea} className="replay-ai-area" />}
+              {aiPoints.length > 1 ? (
+                <polyline fill="none" points={aiPolyline} className="replay-ai-line" />
+              ) : (
+                <circle cx={aiPoints[0].x} cy={aiPoints[0].y} r="1.8" className="replay-ai-dot" />
+              )}
+              <line x1={progress} x2={progress} y1="0" y2="100" className="replay-ai-cursor" />
+            </svg>
+          )}
         </div>
       </div>
 

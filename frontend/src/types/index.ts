@@ -6,6 +6,15 @@ export type Flight = { id: string; date: string; duration: string; health: numbe
 export type Component = { name: string; key: string; health: number; state: string; metric: string; trend: string; recommendation: string; image: string; };
 export type AiFeature = { feature: string; value: number; baseline: number; z: number; };
 export type AiStatus = 'ok' | 'warming_up' | 'stale' | 'no_data' | 'error' | 'disabled';
+export type AiAdvisory = {
+  id: string;
+  title: string;
+  severity: 'WARNING';
+  level: 'watch' | 'anomaly';
+  score: number;
+  top_features: AiFeature[];
+  model: string;
+};
 export type AiBlock = {
   enabled: boolean;
   mode: string;
@@ -15,8 +24,18 @@ export type AiBlock = {
   score: number | null;
   level: 'normal' | 'watch' | 'anomaly' | null;
   top_features: AiFeature[];
+  advisory?: AiAdvisory | null;
   warmup_progress: number | null;
   updated_at: string;
   note: string | null;
   error: string | null;
+};
+export type FeedbackVote = 'up' | 'down';
+export type OperatorFeedbackPayload = {
+  target_type: 'prediction' | 'alert';
+  vote: FeedbackVote;
+  alert_id?: string;
+  prediction_id?: number;
+  target_ts?: string;
+  note?: string;
 };

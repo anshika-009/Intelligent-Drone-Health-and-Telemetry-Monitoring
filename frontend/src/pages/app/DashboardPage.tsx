@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useAuth } from "@clerk/react";
 import {
   ArrowRight,
   Check,
@@ -18,10 +19,11 @@ import {
   Sparkline,
   StatusPill,
 } from "../../components/common";
-import { AiInsightsPanel } from "../../components/AiInsightsPanel";
+import { AiAdvisoryNotice, AiInsightsPanel } from "../../components/AiInsightsPanel";
 import { chartSeries, components, scenarioLabels } from "../../data/mock";
 import { useApp } from "../../store/AppStore";
-import type { Scenario, Telemetry } from "../../types";
+import { aiService } from "../../services/api";
+import type { FeedbackVote, Scenario, Telemetry } from "../../types";
 import { MapScene } from "./shared/MapScene";
 import { ScenarioPicker } from "./shared/ScenarioPicker";
 
@@ -41,6 +43,41 @@ export function DashboardPage() {
     homePosition,
   } = useApp();
   const [showScenario, setShowScenario] = useState(false);
+  const [alertVotes, setAlertVotes] = useState<Record<string, FeedbackVote>>({});
+  const { getToken } = useAuth();
+
+  const submitAlertFeedback = async (
+    alertId: string,
+    timestamp: string,
+    vote: FeedbackVote,
+  ) => {
+    setAlertVotes((prev) => ({ ...prev, [alertId]: vote }));
+    try {
+      const token = await getToken();
+      await aiService.submitFeedback(token, {
+        target_type: "alert",
+        alert_id: alertId,
+        target_ts: timestamp,
+        vote,
+      });
+    } catch {
+      // keep UI responsive when offline
+    }
+  };
+
+  const submitAiFeedback = async (vote: FeedbackVote, note?: string) => {
+    try {
+      const token = await getToken();
+      await aiService.submitFeedback(token, {
+        target_type: "prediction",
+        target_ts: ai?.updated_at,
+        vote,
+        note,
+      });
+    } catch {
+      // keep UI responsive when offline
+    }
+  };
 
   // Dashboard-level flight phase, independent of `simulatorActive` (which
   // is just "is the feed on right now"). This is what decides which
@@ -378,11 +415,14 @@ export function DashboardPage() {
             <AlertRow
               key={a.id}
               {...a}
+              feedbackVote={alertVotes[a.id] ?? null}
+              onFeedback={(vote) => void submitAlertFeedback(a.id, a.timestamp, vote)}
               onAcknowledge={() => acknowledgeAlert(a.id)}
             />
           ))}
+          <AiAdvisoryNotice ai={ai} />
         </section>
-        <AiInsightsPanel ai={ai} history={aiHistory} />
+        <AiInsightsPanel ai={ai} history={aiHistory} onFeedback={submitAiFeedback} />
       </div>
     </div>
   );

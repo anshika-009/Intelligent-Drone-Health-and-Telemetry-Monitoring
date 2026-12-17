@@ -7,6 +7,8 @@ import {
   Info,
   Radio,
   Activity,
+  ThumbsDown,
+  ThumbsUp,
 } from "lucide-react";
 import type { ReactNode } from "react";
 export function Brand({ light = false }: { light?: boolean }) {
@@ -178,6 +180,8 @@ export function AlertRow({
   timestamp,
   acknowledged,
   onAcknowledge,
+  feedbackVote,
+  onFeedback,
 }: {
   title: string;
   explanation: string;
@@ -187,6 +191,8 @@ export function AlertRow({
   timestamp: string;
   acknowledged?: boolean;
   onAcknowledge?: () => void;
+  feedbackVote?: "up" | "down" | null;
+  onFeedback?: (vote: "up" | "down") => void;
 }) {
   const Icon =
     severity === "CRITICAL"
@@ -215,11 +221,33 @@ export function AlertRow({
           </span>
         </div>
       </div>
-      {onAcknowledge && (
-        <button className="text-button" onClick={onAcknowledge}>
-          {acknowledged ? "Acknowledged" : "Acknowledge"}
-        </button>
-      )}
+      <div className="alert-actions">
+        {onFeedback && (
+          <div className="feedback-actions">
+            <button
+              type="button"
+              className={`feedback-btn ${feedbackVote === "up" ? "active up" : ""}`}
+              aria-label={`Confirm alert ${title}`}
+              onClick={() => onFeedback("up")}
+            >
+              <ThumbsUp size={13} />
+            </button>
+            <button
+              type="button"
+              className={`feedback-btn ${feedbackVote === "down" ? "active down" : ""}`}
+              aria-label={`Flag false alarm ${title}`}
+              onClick={() => onFeedback("down")}
+            >
+              <ThumbsDown size={13} />
+            </button>
+          </div>
+        )}
+        {onAcknowledge && (
+          <button className="text-button" onClick={onAcknowledge}>
+            {acknowledged ? "Acknowledged" : "Acknowledge"}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

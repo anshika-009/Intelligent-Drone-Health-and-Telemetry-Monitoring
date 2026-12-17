@@ -1,12 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { AppProvider } from '../store/AppStore';
 import { LandingPage } from '../pages/public/LandingPage';
 import { AuthPage } from '../pages/public/AuthPage';
-import { DashboardPage, HealthPage, AlertsPage, MaintenancePage, ReplayPage, FlightsPage, SettingsPage } from '../pages/app/AppPages';
+import { DashboardPage, HealthPage, AlertsPage, MaintenancePage, ReplayPage, SettingsPage } from '../pages/app/AppPages';
 import { AppShell } from '../layouts/AppShell';
-import { AiInsightsPanel } from '../components/AiInsightsPanel';
+import { AiAdvisoryNotice, AiInsightsPanel } from '../components/AiInsightsPanel';
+import { mockFetch } from './setup';
 import type { AiBlock } from '../types';
 
 function renderWithProviders(ui: React.ReactNode, initialEntries = ['/']) {
@@ -15,7 +16,7 @@ function renderWithProviders(ui: React.ReactNode, initialEntries = ['/']) {
 
 beforeEach(() => {
   localStorage.clear();
-  vi.restoreAllMocks();
+  mockFetch.mockClear();
   vi.stubGlobal('WebSocket', class { static OPEN = 1; readyState = 0; close() {} } as unknown as typeof WebSocket);
 });
 
@@ -32,23 +33,26 @@ describe('public and authentication surfaces', () => {
     expect(screen.getByAltText('Industrial drone airframe')).toBeInTheDocument();
   });
 
-  it('renders login fields and transitions into system initialization', async () => {
+  it('renders the Clerk authentication surface and back navigation', () => {
     renderWithProviders(<AuthPage mode="login"/>);
-    fireEvent.click(screen.getByRole('button', { name: /Authenticate/i }));
-    expect(await screen.findByText('IDHTM system online')).toBeInTheDocument();
-    expect(screen.getByText('DRONE-01 CONNECTED')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Understand the aircraft behind the data/i })).toBeInTheDocument();
+    expect(screen.getByText('Simulator ready')).toBeInTheDocument();
+    expect(screen.getByText('Explainable rules')).toBeInTheDocument();
+    expect(screen.getByText('Protected workspace')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Back to IDHTM/i })).toBeInTheDocument();
   });
 });
 
 describe('protected operational surfaces', () => {
-  it('renders live dashboard telemetry and simulator controls', () => {
+  it('renders live dashboard telemetry and flight start controls', () => {
     renderWithProviders(<DashboardPage/>);
     expect(screen.getByText('Flight overview')).toBeInTheDocument();
     expect(screen.getByText('Aircraft health')).toBeInTheDocument();
-    expect(screen.getByText('SIMULATOR ACTIVE')).toBeInTheDocument();
+    expect(screen.getByText('FLIGHT NOT STARTED')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Start flight/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Normal Flight/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Zoom in' })).toBeInTheDocument();
-    expect(screen.getByText('© OpenStreetMap contributors · live position')).toBeInTheDocument();
+    expect(screen.getAllByText(/© OpenStreetMap contributors/i).length).toBeGreaterThan(0);
     expect(screen.getByText('Prepare the aircraft')).toBeInTheDocument();
   });
 
@@ -71,53 +75,71 @@ describe('protected operational surfaces', () => {
     expect(document.querySelectorAll('img').length).toBeGreaterThanOrEqual(6);
   });
 
-  it('acknowledges an alert and updates the action label', () => {
+  it('acknowledges an alert and records operator thumbs feedback', async () => {
     renderWithProviders(<AlertsPage/>);
-    const action = screen.getAllByRole('button', { name: 'Acknowledge' })[0];
-    fireEvent.click(action);
-    expect(screen.getAllByRole('button', { name: 'Acknowledged' }).length).toBeGreaterThan(0);
+    const ackBtn = await screen.findByRole('button', { name: 'Acknowledge' });
+    fireEvent.click(ackBtn);
+    expect(screen.getByRole('button', { name: 'Acknowledged' })).toBeInTheDocument();
+
+    const thumbDown = screen.getByRole('button', { name: /Flag false alarm Motor vibration above baseline/i });
+    fireEvent.click(thumbDown);
+    await waitFor(() => expect(thumbDown).toHaveClass('active', 'down'));
   });
 
   it('creates and advances a maintenance task', () => {
     renderWithProviders(<MaintenancePage/>);
     fireEvent.click(screen.getByRole('button', { name: /Create task/i }));
-    expect(screen.getByText('Discharge curve review')).toBeInTheDocument();
+    expect(screen.getByText('New Maintenance Task')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Reported Issue/i), {
+      target: { value: 'Rotor 3 bearing rattle' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Save Task/i }));
+    expect(screen.getByText('Rotor 3 bearing rattle')).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole('button', { name: /Start task/i })[0]);
     expect(screen.getByRole('button', { name: /Complete/i })).toBeInTheDocument();
   });
 
   it('keeps settings status badges inside the settings surface', () => {
     renderWithProviders(<SettingsPage/>);
-    expect(screen.getAllByText('Configured')).toHaveLength(4);
+    expect(screen.getAllByText('Configured')).toHaveLength(1);
+    expect(screen.getByText('Signed in')).toBeInTheDocument();
     expect(screen.getByText('Operator profile')).toBeInTheDocument();
+    expect(screen.getByRole('radiogroup', { name: 'Theme' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Alert thresholds/i })).toBeInTheDocument();
   });
 
-  it('renders replay controls and changes the timeline position', () => {
+  it('renders replay controls and stored AI score overlay', async () => {
     renderWithProviders(<ReplayPage/>);
-    const scrubber = screen.getByRole('slider');
+    const scrubber = await screen.findByRole('slider', { name: 'Replay progress' });
+    expect(screen.getByText('Replay flight #7')).toBeInTheDocument();
+    expect(screen.getByLabelText('Stored AI anomaly score timeline')).toBeInTheDocument();
+
     fireEvent.change(scrubber, { target: { value: '80' } });
     expect(scrubber).toHaveValue('80');
-    fireEvent.click(screen.getByRole('button', { name: '' }));
+    expect(screen.getByText(/78\/100 \(anomaly\)/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Play replay' }));
+    expect(screen.getByRole('button', { name: 'Pause replay' })).toBeInTheDocument();
   });
 });
 
 describe('application shell and route protection', () => {
   it('renders the shell navigation around a protected page', () => {
-    localStorage.setItem('idhtm-user', JSON.stringify({ name: 'Test Operator', email: 'test@example.com' }));
     renderWithProviders(<AppShell/>);
     expect(screen.getByText('DRONE-01')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Health' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+    expect(screen.getByText('Test Pilot')).toBeInTheDocument();
+    expect(screen.getByText('Account')).toBeInTheDocument();
   });
 });
 
-
-describe('AI insights panel (shadow mode)', () => {
+describe('AI insights panel, advisory notice, and feedback', () => {
   const base: AiBlock = {
     enabled: true, mode: 'shadow', status: 'ok', fallback_to_rules: false,
     model: { name: 'robust-z-baseline', version: '0.1', kind: 'statistical baseline (not a trained model)', trained_on: 'nothing', limits: ['a fault present from take-off becomes the baseline'] },
     score: 0.86, level: 'anomaly',
     top_features: [{ feature: 'vibration_g', value: 0.31, baseline: 0.05, z: 8.7 }],
+    advisory: null,
     warmup_progress: null, updated_at: '2026-01-01T00:00:00Z', note: null, error: null,
   };
 
@@ -143,5 +165,38 @@ describe('AI insights panel (shadow mode)', () => {
     expect(screen.getByText(/Using rules only: telemetry is stale/i)).toBeInTheDocument();
     rerender(<AiInsightsPanel ai={null} history={[]} />);
     expect(screen.getByText(/Rules are in control/i)).toBeInTheDocument();
+  });
+
+  it('submits operator thumbs feedback with optional note', async () => {
+    const onFeedback = vi.fn().mockResolvedValue(undefined);
+    render(<AiInsightsPanel ai={base} history={[0.86]} onFeedback={onFeedback} />);
+    fireEvent.change(screen.getByLabelText('Feedback note'), { target: { value: 'confirmed rattle' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm AI reading' }));
+    await waitFor(() => expect(onFeedback).toHaveBeenCalledWith('up', 'confirmed rattle'));
+  });
+
+  it('renders Early warning (AI) only in advisory mode', () => {
+    const { rerender } = render(<AiAdvisoryNotice ai={base} />);
+    expect(screen.queryByText('Early warning (AI)')).not.toBeInTheDocument();
+
+    rerender(
+      <AiAdvisoryNotice
+        ai={{
+          ...base,
+          mode: 'advisory',
+          advisory: {
+            id: 'ai-early-warning',
+            title: 'Early warning (AI)',
+            severity: 'WARNING',
+            level: 'anomaly',
+            score: 0.86,
+            top_features: base.top_features,
+            model: 'iforest-v2',
+          },
+        }}
+      />,
+    );
+    expect(screen.getByText('Early warning (AI)')).toBeInTheDocument();
+    expect(screen.getByText(/never CRITICAL/i)).toBeInTheDocument();
   });
 });

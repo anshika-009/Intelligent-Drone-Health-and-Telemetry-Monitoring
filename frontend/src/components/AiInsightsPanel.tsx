@@ -1,5 +1,7 @@
+import { ThumbsDown, ThumbsUp } from "lucide-react";
+import { useState } from "react";
 import { Eyebrow, Sparkline, StatusPill } from "./common";
-import type { AiBlock } from "../types";
+import type { AiBlock, FeedbackVote } from "../types";
 
 const FEATURE_LABELS: Record<string, string> = {
   vibration_g: "Vibration (g)",
@@ -35,22 +37,71 @@ function pill(ai: AiBlock): { label: string; tone: "green" | "amber" | "red" | "
   return { label: "NORMAL", tone: "green" };
 }
 
+export function AiAdvisoryNotice({ ai }: { ai: AiBlock | null }) {
+  if (!ai || ai.mode !== "advisory" || !ai.advisory) return null;
+  const adv = ai.advisory;
+  const top = adv.top_features[0];
+  return (
+    <aside className="ai-advisory-card" aria-label="AI early warning">
+      <div className="ai-advisory-head">
+        <StatusPill label="EARLY WARNING (AI)" tone="amber" />
+        <span className="ai-advisory-meta">
+          Score {Math.round(adv.score * 100)}/100 · {adv.model}
+        </span>
+      </div>
+      <h4>{adv.title}</h4>
+      <p>
+        Advisory signal only — separate from deterministic rule alerts and never
+        CRITICAL.
+        {top
+          ? ` Top driver: ${featureLabel(top.feature)} (${Math.abs(top.z).toFixed(1)}σ).`
+          : ""}
+      </p>
+    </aside>
+  );
+}
+
 export function AiInsightsPanel({
   ai,
   history,
+  onFeedback,
 }: {
   ai: AiBlock | null;
   history: number[];
+  onFeedback?: (vote: FeedbackVote, note?: string) => Promise<void> | void;
 }) {
+  const [note, setNote] = useState("");
+  const [savedVote, setSavedVote] = useState<FeedbackVote | null>(null);
+  const [saving, setSaving] = useState(false);
+
   const p = ai ? pill(ai) : { label: "UNAVAILABLE", tone: "gray" as const };
   const scorePct = ai && ai.score !== null ? Math.round(ai.score * 100) : null;
   const tone = ai?.level === "anomaly" ? "red" : ai?.level === "watch" ? "amber" : "green";
+
+  const handleVote = async (vote: FeedbackVote) => {
+    if (!onFeedback || saving) return;
+    setSaving(true);
+    try {
+      await onFeedback(vote, note.trim() || undefined);
+      setSavedVote(vote);
+      setNote("");
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <section className="ai-panel panel" aria-label="AI insights">
       <div className="panel-head">
         <div>
-          <Eyebrow>AI INSIGHTS / SHADOW MODE</Eyebrow>
+          <Eyebrow>
+            AI INSIGHTS /{" "}
+            {ai?.mode === "advisory"
+              ? "ADVISORY MODE"
+              : ai?.mode === "off"
+                ? "DISABLED"
+                : "SHADOW MODE"}
+          </Eyebrow>
           <h3>Anomaly watch</h3>
         </div>
         <StatusPill label={p.label} tone={p.tone} />
@@ -113,6 +164,39 @@ export function AiInsightsPanel({
               </ul>
             )}
           </div>
+          {onFeedback && (
+            <div className="ai-feedback-row">
+              <span className="ai-muted">Was this score accurate?</span>
+              <input
+                type="text"
+                className="ai-feedback-note"
+                placeholder="Optional operator note..."
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                aria-label="Feedback note"
+              />
+              <div className="feedback-actions">
+                <button
+                  type="button"
+                  className={`feedback-btn ${savedVote === "up" ? "active up" : ""}`}
+                  aria-label="Confirm AI reading"
+                  disabled={saving}
+                  onClick={() => void handleVote("up")}
+                >
+                  <ThumbsUp size={14} /> Helpful
+                </button>
+                <button
+                  type="button"
+                  className={`feedback-btn ${savedVote === "down" ? "active down" : ""}`}
+                  aria-label="Flag AI false alarm"
+                  disabled={saving}
+                  onClick={() => void handleVote("down")}
+                >
+                  <ThumbsDown size={14} /> False alarm
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

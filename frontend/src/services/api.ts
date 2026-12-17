@@ -1,3 +1,5 @@
+import type { OperatorFeedbackPayload } from "../types";
+
 const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000/api";
 
 export async function apiFetch<T>(
@@ -26,6 +28,11 @@ export const telemetryService = {
 
 export const aiService = {
   status: (token: string | null) => apiFetch("/ai/status", token),
+  submitFeedback: (token: string | null, payload: OperatorFeedbackPayload) =>
+    apiFetch("/ai/feedback", token, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };
 
 export const flightsService = {

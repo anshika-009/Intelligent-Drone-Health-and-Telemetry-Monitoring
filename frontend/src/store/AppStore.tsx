@@ -55,6 +55,7 @@ type Store = {
 
 const Context = createContext<Store | null>(null);
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000/api";
+const WS_URL = import.meta.env.VITE_WS_URL || "ws://localhost:8000/ws/telemetry";
 
 function nextLocalTelemetry(
   previous: Telemetry,
@@ -319,6 +320,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
     let fallbackTimer: number | undefined;
     let pollTimer: number | undefined;
+    let ws: WebSocket | null = null;
+    let wsLive = false;
     let cancelled = false;
     const startFallback = () => {
       if (fallbackTimer) return;
@@ -329,7 +332,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         1000,
       );
     };
+    const applyAiBlock = (block: AiBlock | null | undefined) => {
+      if (!block) {
+        setAi(null);
+        return;
+      }
+      setAi(block);
+      if (block.status === "ok" && block.score !== null) {
+        setAiHistory((h) => [...h.slice(-119), block.score as number]);
+      }
+    };
     const pollLatest = async () => {
+      if (wsLive) return;
       try {
         const token = await getTokenRef.current();
         const latest = (await telemetryService.latest(
@@ -343,11 +357,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         // The AI block must never break the live feed: its own try/catch.
         try {
           const block = (await aiService.status(token)) as AiBlock;
-          if (!cancelled) {
-            setAi(block);
-            if (block.status === "ok" && block.score !== null)
-              setAiHistory((h) => [...h.slice(-119), block.score as number]);
-          }
+          if (!cancelled) applyAiBlock(block);
         } catch {
           if (!cancelled) setAi(null);
         }
@@ -357,13 +367,59 @@ export function AppProvider({ children }: { children: ReactNode }) {
           fallbackTimer = undefined;
         }
       } catch {
-        if (!cancelled) startFallback();
+        if (!cancelled && !wsLive) startFallback();
       }
     };
+    void (async () => {
+      try {
+        const token = await getTokenRef.current();
+        if (cancelled || !token || typeof WebSocket === "undefined") return;
+        ws = new WebSocket(`${WS_URL}?token=${encodeURIComponent(token)}`);
+        ws.onopen = () => {
+          if (!cancelled) wsLive = true;
+        };
+        ws.onmessage = (event) => {
+          if (cancelled) return;
+          try {
+            const payload = JSON.parse(String(event.data)) as {
+              telemetry?: Partial<Telemetry>;
+              alerts?: Alert[];
+              ai?: AiBlock | null;
+            };
+            wsLive = true;
+            if (payload.telemetry) {
+              setTelemetry((prev) => mergeLiveTelemetry(prev, payload.telemetry!));
+            }
+            if (Array.isArray(payload.alerts)) {
+              setAlerts(payload.alerts);
+            }
+            if ("ai" in payload) {
+              applyAiBlock(payload.ai);
+            }
+            setIsConnected(true);
+            if (fallbackTimer) {
+              window.clearInterval(fallbackTimer);
+              fallbackTimer = undefined;
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        };
+        ws.onclose = () => {
+          wsLive = false;
+        };
+        ws.onerror = () => {
+          wsLive = false;
+        };
+      } catch {
+        wsLive = false;
+      }
+    })();
     void pollLatest();
     pollTimer = window.setInterval(() => void pollLatest(), 1000);
     return () => {
       cancelled = true;
+      if (ws) ws.close();
       if (fallbackTimer) window.clearInterval(fallbackTimer);
       if (pollTimer) window.clearInterval(pollTimer);
     };
