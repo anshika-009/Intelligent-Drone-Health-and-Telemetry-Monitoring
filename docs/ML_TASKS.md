@@ -72,13 +72,23 @@ Report in `docs/ML_RESULTS.md`:
 ### 5. Package it so the backend can load it safely
 Save into `backend/ml/models/iforest_v2/`:
 * `model.joblib`
-* `model_meta.json`: `feature_names`, `FEATURE_SCHEMA_VERSION`, scikit-learn
-  version, numpy version, training medians, threshold, training data
-  description, number of flights and windows, seed, date, git commit.
+* `model_meta.json` with at least these keys (the backend rejects the model and
+  falls back to the baseline if any is missing or wrong, see
+  `app/services/ai/registry.py::validate_meta`): `feature_names` (subset of
+  `ml.features.FEATURE_NAMES`), `feature_schema_version` (must equal
+  `FEATURE_SCHEMA_VERSION`), `sklearn_version`, `threshold` (on the 0..1 score),
+  `trained_on`. Also store: training medians, numpy version, number of flights
+  and windows, seed, date, git commit.
 * Pin scikit-learn exactly in `requirements-ml.txt` for the saved model, or
   export to ONNX. A model that only loads on one version must say so.
 * No `joblib.load` at import time. A `load_model(path)` function that builds
   the path from `Path(__file__)`, never the working directory.
+* The backend slot: implement the `Detector` interface from
+  `backend/app/services/ai/detector.py` (`info` dict, `reset()`,
+  `score(feats) -> {"ready": True, "score": 0..1, "top": [...]}`) and return it
+  from `registry.load_detector` when `AI_MODEL_DIR` points at your folder.
+  `RobustZDetector` in the same file is the working example. Add scikit-learn
+  to a runtime requirements file only in that PR.
 
 ### 6. Tests (run in CI, no model file or dataset needed)
 * Loader fixture test (step 1).
@@ -105,9 +115,15 @@ Save into `backend/ml/models/iforest_v2/`:
 4. The PR description says what is real data, what is not measured, and what
    the model cannot see.
 
+## Already built by the lead
+
+* The AI hook: `backend/app/services/ai/` (rolling window, 1 Hz scoring,
+  shadow mode, fallback to rules), the `ai` block in the WebSocket payload,
+  `GET /api/ai/status`, `GET /api/ai/predictions`, an `ai_predictions` table,
+  and the "AI Insights" panel on the dashboard. It currently runs a
+  statistical baseline (`RobustZDetector`) that your model replaces.
+
 ## Coming from the lead (in parallel)
 
 * A SITL campaign runner producing normal and fault flights in the same
   schema (needed for the detection-rate numbers in step 4).
-* The AI hook in the backend (`ai` block in the WebSocket payload, model
-  status endpoint, UI panel) that will load what step 5 produces.

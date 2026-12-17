@@ -101,6 +101,7 @@ from app.database.session import (
     list_maintenance,
     create_maintenance,
     update_maintenance,
+    log_ai_prediction,
 )
 
 
@@ -136,6 +137,7 @@ from app.services.telemetry.scenario_source import (
     load_scenarios,
 )
 from app.services.health.vibration import VibrationEstimator
+from app.services.ai import AIService, load_detector
 
 
 # Application
@@ -165,6 +167,12 @@ latest_health_analysis: dict = {}
 
 # Fills in `vibration` from raw IMU axes when the source did not supply it.
 _vibration_estimator = VibrationEstimator()
+
+# AI hook (shadow mode). Created at startup; None until then.
+ai_service: AIService | None = None
+
+# How often (seconds) the AI score of an open flight is written to Postgres.
+AI_LOG_INTERVAL = 5.0
 
 # Which flight (DB row id) is currently open for each signed-in user.
 active_flights: dict[str, int] = {}
@@ -462,6 +470,11 @@ async def telemetry_polling_loop():
                         # REST and WebSocket.
                         latest_telemetry_state = telemetry
 
+                        # Shadow-mode AI: only buffers the sample here. Scoring
+                        # runs in ai_inference_loop, never in this 50 Hz loop.
+                        if ai_service is not None:
+                            ai_service.observe(telemetry, time.monotonic())
+
                         latest_health_analysis = health
 
                         # Persist snapshots into every currently-open flight
@@ -528,6 +541,36 @@ async def telemetry_polling_loop():
         # and category freshness.
         await asyncio.sleep(0.02)
 
+async def ai_inference_loop():
+    """Scores the rolling window at 1 Hz in a worker thread. A slow or
+    broken detector can only make the `ai` block say so; telemetry, rules
+    and alerts are unaffected."""
+    last_logged = 0.0
+    while True:
+        await asyncio.sleep(1.0)
+        if ai_service is None or not ai_service.enabled:
+            continue
+        try:
+            block = await asyncio.wait_for(
+                asyncio.to_thread(ai_service.infer, time.monotonic()), timeout=1.0
+            )
+        except asyncio.TimeoutError:
+            ai_service.mark_error("detector timed out")
+            continue
+        except Exception as error:
+            ai_service.mark_error(f"{type(error).__name__}: {error}")
+            continue
+
+        now = time.monotonic()
+        if now - last_logged >= AI_LOG_INTERVAL:
+            last_logged = now
+            for flight_id in list(active_flights.values()):
+                try:
+                    await asyncio.to_thread(log_ai_prediction, flight_id, block)
+                except Exception as db_error:
+                    print(f"[ai] failed to log prediction: {db_error}", flush=True)
+
+
 # Startup
 @app.on_event("startup")
 def startup() -> None:
@@ -589,8 +632,22 @@ def startup() -> None:
     # Give the bridge the SAME runner (not yet connected).
     set_pipeline_runner(pipeline_runner)
 
+    # AI hook: AI_MODE=shadow (default) | off. AI_MODEL_DIR is optional; a
+    # missing or invalid model falls back to the baseline detector.
+    global ai_service
+    detector, ai_note = load_detector(os.environ.get("AI_MODEL_DIR"))
+    ai_service = AIService(
+        cells=int(os.environ.get("BATTERY_CELLS", "3")),
+        detector=detector,
+        mode=os.environ.get("AI_MODE", "shadow").lower(),
+        note=ai_note,
+    )
+    print(f"[ai] mode={ai_service.mode} detector={detector.info['name']}"
+          + (f" ({ai_note})" if ai_note else ""), flush=True)
+
     # Background processing; idle until a dashboard activates it.
     asyncio.create_task(telemetry_polling_loop())
+    asyncio.create_task(ai_inference_loop())
 
 
 # Healthcheck
@@ -720,6 +777,20 @@ def acknowledge(alert_id: str, user_id: str = Depends(get_current_user)):
 
 # Scenario endpoints
 
+@app.get("/api/ai/status")
+def ai_status(user_id: str = Depends(get_current_user)):
+    if ai_service is None:
+        raise HTTPException(503, "AI service not started.")
+    return ai_service.snapshot()
+
+
+@app.get("/api/ai/predictions")
+def ai_predictions(limit: int = 120, user_id: str = Depends(get_current_user)):
+    if ai_service is None:
+        raise HTTPException(503, "AI service not started.")
+    return {"predictions": ai_service.recent(max(1, min(limit, 300)))}
+
+
 @app.get("/api/telemetry/scenarios")
 def list_scenarios(user_id: str = Depends(get_current_user)):
     applies = isinstance(pipeline_runner, ScenarioSource)
@@ -745,6 +816,8 @@ def set_scenario(
         except KeyError:
             raise HTTPException(404, f"Unknown scenario '{request.scenario}'.")
         _vibration_estimator.reset()
+        if ai_service is not None:
+            ai_service.reset()
         return {
             "scenario": request.scenario,
             "status": "applied",
@@ -814,6 +887,12 @@ async def telemetry_socket(
                         "mavlink_connected": (
                             pipeline_runner is not None
                             and pipeline_runner.is_active
+                        ),
+                        # Shadow-mode AI. Informational only: it never changes
+                        # `alerts`, `health` or `recommendations` above.
+                        "ai": (
+                            ai_service.snapshot()
+                            if ai_service is not None else None
                         ),
                     }
                 )
@@ -925,6 +1004,8 @@ def flight_start(force_new: bool = False, user_id: str = Depends(get_current_use
             )
         active_flights[user_id] = flight_id
         if was_idle:
+            if ai_service is not None:
+                ai_service.reset()
             _activate_pipeline()
         return {'flight_id': flight_id, 'status': 'resumed' if resumed else 'started'}
 

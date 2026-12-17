@@ -24,6 +24,10 @@ export const telemetryService = {
   alerts: (token: string | null) => apiFetch("/alerts", token),
 };
 
+export const aiService = {
+  status: (token: string | null) => apiFetch("/ai/status", token),
+};
+
 export const flightsService = {
   active: (token: string | null) => apiFetch("/flights/active", token),
   list: (token: string | null) => apiFetch("/flights", token),

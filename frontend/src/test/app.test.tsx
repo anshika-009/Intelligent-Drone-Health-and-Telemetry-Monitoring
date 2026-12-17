@@ -6,6 +6,8 @@ import { LandingPage } from '../pages/public/LandingPage';
 import { AuthPage } from '../pages/public/AuthPage';
 import { DashboardPage, HealthPage, AlertsPage, MaintenancePage, ReplayPage, FlightsPage, SettingsPage } from '../pages/app/AppPages';
 import { AppShell } from '../layouts/AppShell';
+import { AiInsightsPanel } from '../components/AiInsightsPanel';
+import type { AiBlock } from '../types';
 
 function renderWithProviders(ui: React.ReactNode, initialEntries = ['/']) {
   return render(<MemoryRouter initialEntries={initialEntries}><AppProvider>{ui}</AppProvider></MemoryRouter>);
@@ -106,5 +108,40 @@ describe('application shell and route protection', () => {
     expect(screen.getByText('DRONE-01')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Health' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+  });
+});
+
+
+describe('AI insights panel (shadow mode)', () => {
+  const base: AiBlock = {
+    enabled: true, mode: 'shadow', status: 'ok', fallback_to_rules: false,
+    model: { name: 'robust-z-baseline', version: '0.1', kind: 'statistical baseline (not a trained model)', trained_on: 'nothing', limits: ['a fault present from take-off becomes the baseline'] },
+    score: 0.86, level: 'anomaly',
+    top_features: [{ feature: 'vibration_g', value: 0.31, baseline: 0.05, z: 8.7 }],
+    warmup_progress: null, updated_at: '2026-01-01T00:00:00Z', note: null, error: null,
+  };
+
+  it('shows the score, the reason, and what the model is', () => {
+    render(<AiInsightsPanel ai={base} history={[0.1, 0.4, 0.86]} />);
+    expect(screen.getByText('ANOMALY')).toBeInTheDocument();
+    expect(screen.getByRole('meter', { name: /AI anomaly score 86/i })).toBeInTheDocument();
+    expect(screen.getByText('Vibration (g)')).toBeInTheDocument();
+    expect(screen.getByText(/8\.7σ above/)).toBeInTheDocument();
+    expect(screen.getByText(/not a trained model/i)).toBeInTheDocument();
+    expect(screen.getByText(/Rule alerts and the health score are unchanged/i)).toBeInTheDocument();
+  });
+
+  it('says it is learning during warm-up and shows no score', () => {
+    render(<AiInsightsPanel ai={{ ...base, status: 'warming_up', fallback_to_rules: true, score: null, level: null, top_features: [], warmup_progress: 0.4 }} history={[]} />);
+    expect(screen.getByText('LEARNING BASELINE 40%')).toBeInTheDocument();
+    expect(screen.queryByRole('meter')).not.toBeInTheDocument();
+  });
+
+  it('falls back to rules visibly when data is stale or the AI is unavailable', () => {
+    const { rerender } = render(<AiInsightsPanel ai={{ ...base, status: 'stale', fallback_to_rules: true, score: null, level: null, top_features: [] }} history={[]} />);
+    expect(screen.getByText('RULES ONLY')).toBeInTheDocument();
+    expect(screen.getByText(/Using rules only: telemetry is stale/i)).toBeInTheDocument();
+    rerender(<AiInsightsPanel ai={null} history={[]} />);
+    expect(screen.getByText(/Rules are in control/i)).toBeInTheDocument();
   });
 });

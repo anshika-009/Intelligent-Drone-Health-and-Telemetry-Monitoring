@@ -4963,3 +4963,27 @@ html.dark .theme-switch button{color:#9fb0b5}
 html.dark .theme-switch button.selected{background:rgba(255,255,255,.12);color:#8fd0e8}
 @keyframes spin { 100% { transform: rotate(360deg); } }
 .spin-anim { animation: spin 1s linear infinite; }
+/* ---- AI insights (shadow mode) ---- */
+.ai-panel { grid-column: 1 / span 2; grid-row: 6; padding: 22px 24px; }
+.ai-note { margin: 10px 0 0; color: var(--muted); font-size: 13px; }
+.ai-fallback { margin: 14px 0 0; color: var(--amber); font-size: 14px; }
+.ai-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 28px; margin-top: 16px; align-items: start; }
+.ai-score strong { display: block; font-size: 40px; line-height: 1; color: var(--ink); }
+.ai-score strong small { font-size: 16px; color: var(--muted); margin-left: 3px; }
+.ai-score > span { display: block; margin: 6px 0 10px; color: var(--muted); font: 11px "DM Mono"; letter-spacing: 0.08em; text-transform: uppercase; }
+.ai-meter { height: 8px; border-radius: 100px; background: var(--line); overflow: hidden; }
+.ai-meter span { display: block; height: 100%; border-radius: 100px; transition: width 0.4s ease; }
+.ai-meter.green span { background: var(--green); }
+.ai-meter.amber span { background: var(--amber); }
+.ai-meter.red span { background: var(--red); }
+.ai-trend { height: 54px; margin-top: 14px; }
+.ai-trend .sparkline { width: 100%; height: 100%; }
+.ai-why h4 { margin: 0 0 8px; font-size: 13px; color: var(--muted); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.ai-why ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.ai-why li { display: grid; gap: 2px; padding-left: 10px; border-left: 2px solid var(--blue); }
+.ai-why li span, .ai-muted { color: var(--muted); font-size: 13px; }
+.ai-model { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font: 11px "DM Mono"; }
+@media (max-width: 760px) {
+  .ai-panel { order: 7; width: 100%; }
+  .ai-body { grid-template-columns: 1fr; }
+}

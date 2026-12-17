@@ -4,3 +4,19 @@ export type Telemetry = { timestamp: string; latitude: number; longitude: number
 export type Alert = { id: string; timestamp: string; severity: Severity; source: string; title: string; explanation: string; metric: string; recommendation: string; acknowledged: boolean; };
 export type Flight = { id: string; date: string; duration: string; health: number; alerts: number; summary: string; };
 export type Component = { name: string; key: string; health: number; state: string; metric: string; trend: string; recommendation: string; image: string; };
+export type AiFeature = { feature: string; value: number; baseline: number; z: number; };
+export type AiStatus = 'ok' | 'warming_up' | 'stale' | 'no_data' | 'error' | 'disabled';
+export type AiBlock = {
+  enabled: boolean;
+  mode: string;
+  status: AiStatus;
+  fallback_to_rules: boolean;
+  model: { name: string; kind?: string; version?: string; trained_on?: string; limits?: string[] };
+  score: number | null;
+  level: 'normal' | 'watch' | 'anomaly' | null;
+  top_features: AiFeature[];
+  warmup_progress: number | null;
+  updated_at: string;
+  note: string | null;
+  error: string | null;
+};
