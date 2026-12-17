@@ -18,6 +18,7 @@ import {
   Sparkline,
   StatusPill,
 } from "../../components/common";
+import { AiInsightsPanel } from "../../components/AiInsightsPanel";
 import { chartSeries, components, scenarioLabels } from "../../data/mock";
 import { useApp } from "../../store/AppStore";
 import type { Scenario, Telemetry } from "../../types";
@@ -28,6 +29,8 @@ export function DashboardPage() {
   const {
     telemetry,
     alerts,
+    ai,
+    aiHistory,
     scenario,
     setScenario,
     simulatorActive,
@@ -379,6 +382,7 @@ export function DashboardPage() {
             />
           ))}
         </section>
+        <AiInsightsPanel ai={ai} history={aiHistory} />
       </div>
     </div>
   );

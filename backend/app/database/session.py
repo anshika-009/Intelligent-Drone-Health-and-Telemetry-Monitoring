@@ -199,6 +199,21 @@ def initialize() -> None:
     )
     """)
     _run("CREATE INDEX IF NOT EXISTS maintenance_user_idx ON maintenance_tasks (user_id, created_at DESC)")
+    _run("""
+    CREATE TABLE IF NOT EXISTS ai_predictions (
+        id            BIGSERIAL PRIMARY KEY,
+        flight_id     BIGINT REFERENCES flights(id) ON DELETE CASCADE,
+        ts            TIMESTAMPTZ NOT NULL DEFAULT now(),
+        mode          TEXT NOT NULL,
+        model_name    TEXT NOT NULL,
+        model_version TEXT NOT NULL,
+        status        TEXT NOT NULL,
+        score         DOUBLE PRECISION,
+        level         TEXT,
+        top_features  JSONB
+    )
+    """)
+    _run("CREATE INDEX IF NOT EXISTS ai_predictions_flight_idx ON ai_predictions (flight_id, ts)")
 
 
 # --------------------------------------------------------------------------
@@ -550,3 +565,22 @@ def update_maintenance(user_id: str, item_id: str, changes: dict) -> dict | None
         fetch="one",
     )
     return _maintenance_row(row) if row else None
+
+
+# --------------------------------------------------------------------------
+# AI predictions (shadow-mode log: lets us compare model vs rules later)
+# --------------------------------------------------------------------------
+
+
+def log_ai_prediction(flight_id: int, block: dict[str, Any]) -> None:
+    model = block.get("model") or {}
+    _run(
+        "INSERT INTO ai_predictions (flight_id, mode, model_name, model_version, "
+        "status, score, level, top_features) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+        (
+            flight_id, block.get("mode", "shadow"),
+            model.get("name", "unknown"), str(model.get("version", "")),
+            block.get("status", "unknown"), block.get("score"), block.get("level"),
+            Json(block.get("top_features") or []),
+        ),
+    )

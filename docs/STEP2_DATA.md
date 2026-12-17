@@ -30,3 +30,4 @@ Run the backend once against your real database and check for `[db]` errors.
   (training and serving use the same function; a test checks they agree).
 * `backend/requirements-ml.txt`: training-only libraries.
 * `docs/ML_TASKS.md`: task list for the anomaly detector v2.
+* `backend/app/services/ai/`, `tests/test_ai_hook.py`, `frontend/src/components/AiInsightsPanel.tsx`, `docs/AI_HOOK.md`: the shadow-mode AI hook.

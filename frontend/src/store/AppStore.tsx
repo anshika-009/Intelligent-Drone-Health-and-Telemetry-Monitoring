@@ -10,8 +10,8 @@ import {
 
 import { useAuth } from "@clerk/react";
 import { initialTelemetry } from "../data/mock";
-import { apiFetch, flightsService, telemetryService } from "../services/api";
-import type { Alert, Scenario, Telemetry } from "../types";
+import { aiService, apiFetch, flightsService, telemetryService } from "../services/api";
+import type { AiBlock, Alert, Scenario, Telemetry } from "../types";
 
 export type Theme = "light" | "dark";
 export type AlertThresholds = {
@@ -41,6 +41,8 @@ type Store = {
   stopTelemetryFeed: () => void;
   isConnected: boolean;
   alerts: Alert[];
+  ai: AiBlock | null;
+  aiHistory: number[];
   acknowledgeAlert: (id: string) => void;
   theme: Theme;
   toggleTheme: () => void;
@@ -131,6 +133,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // connection is opened just because the app loaded.
   const [simulatorActive, setSimulatorActiveState] = useState(false);
   const [alerts, setAlerts] = useState<Alert[]>([]);
+  // Shadow-mode AI block from /api/ai/status (informational only).
+  const [ai, setAi] = useState<AiBlock | null>(null);
+  const [aiHistory, setAiHistory] = useState<number[]>([]);
+  useEffect(() => setAiHistory([]), [scenario]);
 
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem("idhtm-theme");
@@ -334,6 +340,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const backendAlerts = (await telemetryService.alerts(token)) as Alert[];
         if (cancelled) return;
         setAlerts(backendAlerts);
+        // The AI block must never break the live feed: its own try/catch.
+        try {
+          const block = (await aiService.status(token)) as AiBlock;
+          if (!cancelled) {
+            setAi(block);
+            if (block.status === "ok" && block.score !== null)
+              setAiHistory((h) => [...h.slice(-119), block.score as number]);
+          }
+        } catch {
+          if (!cancelled) setAi(null);
+        }
         setIsConnected(true);
         if (fallbackTimer) {
           window.clearInterval(fallbackTimer);
@@ -364,6 +381,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       stopTelemetryFeed,
       isConnected,
       alerts,
+      ai,
+      aiHistory,
       acknowledgeAlert: (id: string) =>
         setAlerts((previous) =>
           previous.map((a) => (a.id === id ? { ...a, acknowledged: true } : a)),
@@ -386,6 +405,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       simulatorActive,
       isConnected,
       alerts,
+      ai,
+      aiHistory,
       theme,
       alertThresholds,
       reducedMotion,
